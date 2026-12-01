@@ -36,7 +36,7 @@ export const SegmentedToggleStatusRow = 'mt-2 flex items-center gap-2 px-2 text-
 export const AppChartBtn = `${base.cardFrame} ${softPanelSurface} app-card-spotlight p-4 text-left shadow-[0_18px_48px_-30px_rgba(15,23,42,0.34)] sm:p-5 md:p-4`
 
 export const ModalOut = "app-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/34 p-4 backdrop-blur-xl sm:p-0";
-export const ModalPopUp = "app-modal-panel app-border-soft mx-auto max-h-[90vh] w-full overflow-y-auto rounded-[2rem] bg-white/92 shadow-[0_32px_90px_-38px_rgba(15,23,42,0.58)] backdrop-blur-2xl dark:bg-slate-900/92";
+export const ModalPopUp = "app-modal-panel app-border-soft mx-auto max-h-[90dvh] w-full overflow-y-auto rounded-[2rem] bg-white/92 shadow-[0_32px_90px_-38px_rgba(15,23,42,0.58)] backdrop-blur-2xl dark:bg-slate-900/92";
 export const ModalHeader = "app-divider-border sticky top-0 z-10 flex items-center justify-between bg-white/62 p-5 backdrop-blur-xl dark:bg-slate-900/55 sm:p-7";
 
 export const settingBtnPlainClass = `${FreeWhiteBtn} w-full`;

@@ -1,7 +1,7 @@
-import { useState, useEffect, useMemo, useCallback, useLayoutEffect, useRef, useDeferredValue } from 'react';
+import { useState, useEffect, useMemo, useCallback, useLayoutEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Plus, CalendarDays, Calendar1, ArrowUpDown, LayoutGrid, Table, Download, Search, ChevronDown, X } from 'lucide-react';
-import type { Category, FinanceData, PlannedPaymentRule, Transaction } from './types/finance.types';
+import type { Account, Category, FinanceData, PlannedPaymentRule, Transaction } from './types/finance.types';
 import { CreateTransactionModal } from './components/CreateTransactionModal';
 import { AddTransactionPage } from './pages/AddTransactionPage';
 import { PlannedPaymentsPage } from './pages/PlannedPaymentsPage';
@@ -11,12 +11,11 @@ import { DataSourceModal } from './components/DataSourceModal';
 import { TransactionCard } from './components/TransactionCard';
 import { TransactionTable } from './components/TransactionTable';
 import { ExportTransactionsModal } from './components/ExportTransactionsModal';
-import { CategoryBudgetTracker } from './components/CategoryBudgetTracker';
-import { CategoryBudgetModal } from './components/CategoryBudgetModal';
-import { MonthlyWrapModal } from './components/MonthlyWrapModal';
 import { ExpensePieChart } from './components/ExpensePieChart';
 import { IncomeExpenseTrendChart } from './components/IncomeExpenseTrendChart';
 import { YearlyCashflowHeatmap } from './components/YearlyCashflowHeatmap';
+import { OverduePlannedPaymentsSection } from './components/OverduePlannedPaymentsSection';
+import { CategoryBudgetsSection } from './components/CategoryBudgetsSection';
 import { SkeletonApp } from './components/SkeletonLoader';
 import { LoginPage } from './pages/LoginPage';
 import { AboutPage } from './pages/AboutPage';
@@ -41,9 +40,9 @@ import {
     getLocalSyncQueue,
     clearLocalSyncQueue,
     markLocalSyncNeedsFullBackup,
-    NET_BALANCE_ACCOUNT_IDS_PREF_KEY,
     CATEGORY_BUDGETS_PREF_KEY,
-    parseCategoryBudgetsPreference,
+    CATEGORY_WEEKLY_BUDGETS_PREF_KEY,
+    NET_BALANCE_ACCOUNT_IDS_PREF_KEY,
     queueLocalSyncDeletes,
     queueLocalSyncSharedPrefs,
     queueLocalSyncUpdates,
@@ -84,10 +83,11 @@ import {
     normalizePlannedPaymentIntervalType,
 } from './utils/plannedPaymentUtils';
 import { sortCategoriesByOrder } from './utils/categoryUtils';
-import { getCategoryMonthlyExpenses } from './utils/budgetUtils';
 
 const GUEST_USER_ID = '__guest__';
 const NORMALIZED_BACKUP_READY_KEY_PREFIX = 'normalizedCloudBackupReady_';
+const HOME_TRANSACTIONS_INITIAL_COUNT = 20;
+const HOME_TRANSACTIONS_LOAD_STEP = 8;
 
 interface AppHeaderProps {
     onLogoClick?: () => void;
@@ -153,41 +153,39 @@ const keepIfAlreadyEmpty = (values: string[]) => values.length === 0 ? values : 
 
 const normalizeSearchValue = (value: unknown) => String(value ?? '').toLocaleLowerCase().trim();
 
-const MONTH_NAMES_LOWER = [
-    'january', 'february', 'march', 'april', 'may', 'june',
-    'july', 'august', 'september', 'october', 'november', 'december'
-];
-const MONTH_SHORT_LOWER = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const getTransactionSearchDateValues = (timestamp: number) => {
+    if (!timestamp) return [];
 
-const buildTransactionSearchString = (
-    transaction: Transaction,
-    accountName = '',
-    categoryName = '',
-): string => {
-    const timestamp = getTransactionTimestamp(transaction);
-    let dateStr = '';
-    if (timestamp) {
-        const d = new Date(timestamp);
-        if (!Number.isNaN(d.getTime())) {
-            const y = d.getFullYear();
-            const m = d.getMonth();
-            const day = d.getDate();
-            const mPad = String(m + 1).padStart(2, '0');
-            const dPad = String(day).padStart(2, '0');
-            dateStr = `${y}-${mPad}-${dPad} ${m + 1}/${day}/${y} ${day} ${MONTH_SHORT_LOWER[m]} ${MONTH_NAMES_LOWER[m]} ${y}`;
-        }
-    }
+    const date = new Date(timestamp);
+    if (Number.isNaN(date.getTime())) return [];
 
     return [
-        transaction.title || '',
-        transaction.description || '',
-        transaction.type || '',
-        transaction.amount != null ? String(transaction.amount) : '',
-        transaction.toAmount != null ? String(transaction.toAmount) : '',
-        accountName,
-        categoryName,
-        dateStr,
-    ].join(' ').toLowerCase();
+        date.toLocaleDateString('en-US'),
+        date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+        date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+        date.toISOString().slice(0, 10),
+    ];
+};
+
+const transactionMatchesSearch = (
+    transaction: Transaction,
+    account: Account | undefined,
+    category: Category | undefined,
+    normalizedQuery: string,
+) => {
+    const timestamp = getTransactionTimestamp(transaction);
+    const searchValues = [
+        transaction.title,
+        transaction.description,
+        transaction.type,
+        transaction.amount,
+        transaction.toAmount,
+        account?.name,
+        category?.name,
+        ...getTransactionSearchDateValues(timestamp),
+    ];
+
+    return searchValues.some((value) => normalizeSearchValue(value).includes(normalizedQuery));
 };
 
 const formatReportDate = (timestamp: number) => {
@@ -259,8 +257,8 @@ export const AppHeader = ({ onLogoClick, syncStatus }: AppHeaderProps) => {
                     type="button"
                     onClick={onLogoClick}
                     className="cursor-pointer rounded-full transition-transform duration-300 hover:scale-[1.03] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-blue-500"
-                    title="Open Monthly Wrap"
-                    aria-label="Open Monthly Wrap"
+                    title="Refresh homepage"
+                    aria-label="Refresh homepage"
                 >
                     {logo}
                 </button>
@@ -297,13 +295,11 @@ function App() {
     const [editingPlannedPayment, setEditingPlannedPayment] = useState<PlannedPaymentRule | null>(null);
     const [selectedExpenseCategories, setSelectedExpenseCategories] = useState<string[]>([]);
     const [selectedIncomeCategories, setSelectedIncomeCategories] = useState<string[]>([]);
-    const [homeVisibleCount, setHomeVisibleCount] = useState(8);
+    const [homeVisibleCount, setHomeVisibleCount] = useState(HOME_TRANSACTIONS_INITIAL_COUNT);
+    const [isTransactionSearchOpen, setIsTransactionSearchOpen] = useState(false);
     const [transactionSearchQuery, setTransactionSearchQuery] = useState('');
-    const deferredSearchQuery = useDeferredValue(transactionSearchQuery);
-    const [searchVisibleCount, setSearchVisibleCount] = useState(24);
-    const [isHomeSearchOpen, setIsHomeSearchOpen] = useState(false);
-    const homeSearchInputRef = useRef<HTMLInputElement>(null);
     const [searchWithinSelectedRange, setSearchWithinSelectedRange] = useState(false);
+    const transactionSearchInputRef = useRef<HTMLInputElement | null>(null);
     const [selectedReportDateKey, setSelectedReportDateKey] = useState('');
     const [balanceSummary, setBalanceSummary] = useState<BalanceSummary | null>(null);
     const [isContentVisible, setIsContentVisible] = useState(false);
@@ -312,9 +308,6 @@ function App() {
     const [reportTransactionView, setReportTransactionView] = useState<ReportTransactionView>('cards');
     const [reportTransactionSort, setReportTransactionSort] = useState<ReportTransactionSort>('date');
     const [isExportModalOpen, setIsExportModalOpen] = useState(false);
-    const [isBudgetModalOpen, setIsBudgetModalOpen] = useState(false);
-    const [budgetModalTargetCategoryId, setBudgetModalTargetCategoryId] = useState<string | null>(null);
-    const [isMonthlyWrapOpen, setIsMonthlyWrapOpen] = useState(false);
     const isSessionActive = !!user || isGuest;
     const storageUserId = user?.uid ?? (isGuest ? GUEST_USER_ID : null);
     const cloudUserId = user?.uid ?? null;
@@ -550,16 +543,6 @@ function App() {
         return new Map((financeData?.categories ?? []).map((category) => [category.id, category]));
     }, [financeData?.categories]);
 
-    const categoryBudgets = useMemo(() => {
-        if (!financeData?.sharedPrefs) return {};
-        return parseCategoryBudgetsPreference(financeData.sharedPrefs[CATEGORY_BUDGETS_PREF_KEY]);
-    }, [financeData?.sharedPrefs]);
-
-    const currentMonthExpensesByCategory = useMemo(() => {
-        const now = new Date();
-        return getCategoryMonthlyExpenses(validTransactions, now.getMonth(), now.getFullYear());
-    }, [validTransactions]);
-
     const monthYearOptions = useMemo(() => {
         return generateMonthYearOptions(validTransactions);
     }, [validTransactions]);
@@ -696,32 +679,8 @@ function App() {
         return filterTransactionsByMonth(financeData.transactions, month, year);
     }, [financeData, hasSelectedTransactionSearchRange, dateRange, activeSearchMonthYear]);
 
-    useEffect(() => {
-        setSearchVisibleCount(24);
-    }, [deferredSearchQuery]);
-
-    const transactionSearchDocById = useMemo(() => {
-        if (!financeData?.transactions) return new Map<string, string>();
-
-        const docMap = new Map<string, string>();
-        for (const tx of financeData.transactions) {
-            const account = accountById.get(tx.accountId);
-            const category = tx.categoryId ? categoryById.get(tx.categoryId) : undefined;
-            docMap.set(tx.id, buildTransactionSearchString(tx, account?.name, category?.name));
-        }
-
-        return docMap;
-    }, [financeData?.transactions, accountById, categoryById]);
-
-    const normalizedTransactionSearchQuery = useMemo(() => {
-        return normalizeSearchValue(deferredSearchQuery);
-    }, [deferredSearchQuery]);
-
-    const searchTokens = useMemo(() => {
-        return normalizedTransactionSearchQuery.split(/\s+/).filter(Boolean);
-    }, [normalizedTransactionSearchQuery]);
-
-    const hasActiveTransactionSearch = searchTokens.length > 0;
+    const normalizedTransactionSearchQuery = normalizeSearchValue(transactionSearchQuery);
+    const hasActiveTransactionSearch = normalizedTransactionSearchQuery.length > 0;
 
     const transactionSearchSourceTransactions = useMemo(() => {
         if (!financeData) return [];
@@ -736,20 +695,17 @@ function App() {
     }, [financeData, searchWithinSelectedRange, hasSelectedTransactionSearchRange, selectedRangeSearchTransactions]);
 
     const transactionSearchResults = useMemo(() => {
-        if (!hasActiveTransactionSearch || searchTokens.length === 0) return [];
+        if (!hasActiveTransactionSearch) return [];
 
         return transactionSearchSourceTransactions.filter((transaction) => {
-            const searchDoc = transactionSearchDocById.get(transaction.id);
-            if (!searchDoc) return false;
-            return searchTokens.every((token) => searchDoc.includes(token));
+            return transactionMatchesSearch(
+                transaction,
+                accountById.get(transaction.accountId),
+                categoryById.get(transaction.categoryId || ''),
+                normalizedTransactionSearchQuery,
+            );
         });
-    }, [transactionSearchSourceTransactions, transactionSearchDocById, hasActiveTransactionSearch, searchTokens]);
-
-    const visibleSearchResults = useMemo(() => {
-        return transactionSearchResults.slice(0, searchVisibleCount);
-    }, [transactionSearchResults, searchVisibleCount]);
-
-    const canLoadMoreSearchResults = searchVisibleCount < transactionSearchResults.length;
+    }, [transactionSearchSourceTransactions, accountById, categoryById, hasActiveTransactionSearch, normalizedTransactionSearchQuery]);
 
     const transactionSearchScopeLabel = searchWithinSelectedRange && hasSelectedTransactionSearchRange
         ? selectedTransactionSearchRangeLabel
@@ -874,6 +830,31 @@ function App() {
         });
     };
 
+    const handlePayPlannedTransaction = (transaction: Transaction) => {
+        if (!financeData) return;
+
+        const paidTransaction: Transaction = {
+            ...transaction,
+            dateTime: Date.now(),
+            paidForDateTime: transaction.dueDate ?? transaction.paidForDateTime,
+            isSynced: false,
+        };
+        delete paidTransaction.dueDate;
+
+        markNextLocalSaveAsModified();
+        queueChangedItems('transactions', [paidTransaction.id]);
+        setFinanceData({
+            ...financeData,
+            transactions: financeData.transactions.map((item) => {
+                return item.id === transaction.id ? paidTransaction : item;
+            }),
+        });
+    };
+
+    const handleSkipPlannedTransaction = (transaction: Transaction) => {
+        handleDeleteTransaction(transaction.id);
+    };
+
     const handleDeleteTransaction = (transactionId: string) => {
         if (!financeData) return;
 
@@ -909,6 +890,7 @@ function App() {
         markNextLocalSaveAsModified();
         queueFullBackup();
         setFinanceData(normalizeFinanceData(importedData));
+        setShowDataSourceModal(false);
         setSelectedMonthYear('');
         setDateRange(null);
         setIsPlannedPaymentModalOpen(false);
@@ -934,12 +916,13 @@ function App() {
         queueSharedPrefsChange();
     };
 
-    const handleUpdateCategoryBudgets = (nextBudgets: Record<string, number>) => {
+    const handleUpdateCategoryBudgets = (budgets: Record<string, number>, mode: 'month' | 'week' = 'month') => {
         if (!financeData) return;
 
+        const prefKey = mode === 'week' ? CATEGORY_WEEKLY_BUDGETS_PREF_KEY : CATEGORY_BUDGETS_PREF_KEY;
         const nextSharedPrefs = {
             ...(financeData.sharedPrefs || {}),
-            [CATEGORY_BUDGETS_PREF_KEY]: JSON.stringify(nextBudgets),
+            [prefKey]: JSON.stringify(budgets),
         };
 
         setFinanceData({
@@ -950,41 +933,11 @@ function App() {
         queueSharedPrefsChange();
     };
 
-    const handleOpenBudgetModal = (categoryId?: string) => {
-        setBudgetModalTargetCategoryId(categoryId ?? null);
-        setIsBudgetModalOpen(true);
-    };
-
-    const handleOpenHomeSearch = () => {
-        setIsHomeSearchOpen(true);
-        setTimeout(() => {
-            homeSearchInputRef.current?.focus();
-        }, 50);
-    };
-
-    const handleCloseHomeSearch = () => {
-        setIsHomeSearchOpen(false);
-        setTransactionSearchQuery('');
-    };
-
-    const handleFilterByCategoryFromBudget = (categoryName: string) => {
-        setIsHomeSearchOpen(true);
-        setTransactionSearchQuery(categoryName);
-        setTimeout(() => {
-            homeSearchInputRef.current?.focus();
-            const recentSection = document.getElementById('recent-transactions-section');
-            if (recentSection) {
-                recentSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-        }, 50);
-    };
-
     const handleAddCategory = (categoryName: string, color: number): boolean => {
         if (!financeData) return false;
 
         const trimmedCategoryName = categoryName.trim();
         if (!trimmedCategoryName) {
-            alert('Category name is required.');
             return false;
         }
 
@@ -993,7 +946,6 @@ function App() {
         );
 
         if (isDuplicateCategory) {
-            alert('A category with this name already exists.');
             return false;
         }
 
@@ -1024,7 +976,6 @@ function App() {
 
         const trimmedCategoryName = categoryName.trim();
         if (!trimmedCategoryName) {
-            alert('Category name is required.');
             return false;
         }
 
@@ -1038,7 +989,6 @@ function App() {
         );
 
         if (isDuplicateCategory) {
-            alert('A category with this name already exists.');
             return false;
         }
 
@@ -1292,7 +1242,7 @@ function App() {
     const plannedPaymentAlertSummary = useMemo(() => {
         return getPlannedPaymentAlertSummary(financeData?.plannedPaymentRules ?? []);
     }, [financeData?.plannedPaymentRules]);
-    const isAnyModalOpen = isModalOpen || isPlannedPaymentModalOpen || !!editingPlannedPayment || isDateRangeOpen || showDataSourceModal || !!editingTransaction || isExportModalOpen || showPINModal || isBudgetModalOpen || isMonthlyWrapOpen;
+    const isAnyModalOpen = isModalOpen || isPlannedPaymentModalOpen || !!editingPlannedPayment || isDateRangeOpen || showDataSourceModal || !!editingTransaction || isExportModalOpen || showPINModal;
     const loadingView =
         location.pathname === '/report'
             ? 'report'
@@ -1597,8 +1547,8 @@ function App() {
                     <TransactionCard
                         key={transaction.id}
                         transaction={transaction}
-                        account={accountById.get(transaction.accountId)}
-                        category={transaction.categoryId ? categoryById.get(transaction.categoryId) : undefined}
+                        account={financeData.accounts.find(account => account.id === transaction.accountId)}
+                        category={financeData.categories.find(category => category.id === transaction.categoryId)}
                         onEdit={isTransactionEditable(transaction) ? (transactionToEdit) => setEditingTransaction(transactionToEdit) : undefined}
                     />
                 ))}
@@ -1730,30 +1680,6 @@ function App() {
                     subtitle={selectedReportExportSubtitle}
                 />
 
-                <CategoryBudgetModal
-                    isOpen={isBudgetModalOpen}
-                    onClose={() => {
-                        setIsBudgetModalOpen(false);
-                        setBudgetModalTargetCategoryId(null);
-                    }}
-                    categories={financeData.categories}
-                    budgets={categoryBudgets}
-                    onSaveBudgets={handleUpdateCategoryBudgets}
-                    expensesByCategory={currentMonthExpensesByCategory}
-                    initialSelectedCategoryId={budgetModalTargetCategoryId}
-                />
-
-                {location.pathname === '/' && isMonthlyWrapOpen && (
-                    <MonthlyWrapModal
-                        isOpen
-                        onClose={() => setIsMonthlyWrapOpen(false)}
-                        transactions={validTransactions}
-                        categories={financeData.categories}
-                        budgets={categoryBudgets}
-                        plannedPaymentRules={financeData.plannedPaymentRules}
-                    />
-                )}
-
                 {location.pathname === '/' && (
                     <button
                         type="button"
@@ -1799,11 +1725,13 @@ function App() {
         setHasCompletedInitialHomeReveal(false);
         setIsContentVisible(false);
         setShowSkeletonOverlay(true);
+        setIsTransactionSearchOpen(false);
+        setTransactionSearchQuery('');
     }, [storageUserId]);
 
     useEffect(() => {
-        setHomeVisibleCount(8);
-    }, [selectedMonthYear, dateRange?.start, dateRange?.end, homeTransactions.length]);
+        setHomeVisibleCount(HOME_TRANSACTIONS_INITIAL_COUNT);
+    }, [selectedMonthYear, dateRange?.start, dateRange?.end, storageUserId]);
 
     useEffect(() => {
         if (!hasSelectedTransactionSearchRange) {
@@ -1812,10 +1740,24 @@ function App() {
     }, [hasSelectedTransactionSearchRange]);
 
     useEffect(() => {
+        if (!isTransactionSearchOpen) return;
+
+        const rafId = window.requestAnimationFrame(() => {
+            transactionSearchInputRef.current?.focus();
+        });
+
+        return () => window.cancelAnimationFrame(rafId);
+    }, [isTransactionSearchOpen]);
+
+    useEffect(() => {
         setSelectedExpenseCategories(keepIfAlreadyEmpty);
         setSelectedIncomeCategories(keepIfAlreadyEmpty);
         setIsExportModalOpen(false);
     }, [selectedMonthYear, dateRange?.start, dateRange?.end, activeReportTrendRange]);
+
+    const handleHomeLogoRefresh = useCallback(() => {
+        window.location.reload();
+    }, []);
 
     useEffect(() => {
         if (location.pathname !== '/') {
@@ -2171,7 +2113,7 @@ function App() {
             <div className="relative">
                 <div className={`transition-opacity duration-500 ease-out ${isContentVisible ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
                     <div className="mb-6 flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
-                        <AppHeader onLogoClick={() => setIsMonthlyWrapOpen(true)} syncStatus={syncStatusSnapshot.state} />
+                        <AppHeader onLogoClick={handleHomeLogoRefresh} syncStatus={syncStatusSnapshot.state} />
 
                         <div className={`${amountCard} w-full sm:max-w-xs`}>
                             <p className="mb-1 text-xs font-medium text-gray-700 dark:text-gray-300 sm:mb-2 sm:text-sm">Net Balance</p>
@@ -2181,142 +2123,110 @@ function App() {
                         </div>
                     </div>
 
-                    {financeData && (
-                        <CategoryBudgetTracker
-                            categories={financeData.categories}
-                            budgets={categoryBudgets}
-                            transactions={validTransactions}
-                            onOpenBudgetModal={handleOpenBudgetModal}
-                            onFilterByCategory={handleFilterByCategoryFromBudget}
-                        />
-                    )}
+                    <OverduePlannedPaymentsSection
+                        transactions={financeData.transactions}
+                        plannedPaymentRules={financeData.plannedPaymentRules}
+                        accounts={financeData.accounts}
+                        categories={financeData.categories}
+                        onPayRule={handlePayPlannedPayment}
+                        onSkipRule={handleSkipPlannedPayment}
+                        onEditRule={(plannedPaymentRule) => {
+                            setIsPlannedPaymentModalOpen(false);
+                            setEditingPlannedPayment(plannedPaymentRule);
+                        }}
+                        onPayTransaction={handlePayPlannedTransaction}
+                        onSkipTransaction={handleSkipPlannedTransaction}
+                        onEditTransaction={(transactionToEdit) => setEditingTransaction(transactionToEdit)}
+                        onViewAll={() => navigate('/planned-payments')}
+                    />
 
-                    <div id="recent-transactions-section" className="app-section">
-                        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <CategoryBudgetsSection
+                        financeData={financeData}
+                        visibleAccountIds={visibleAccountIds}
+                        onUpdateCategoryBudgets={handleUpdateCategoryBudgets}
+                        onEditTransaction={(transactionToEdit) => setEditingTransaction(transactionToEdit)}
+                    />
+
+                    <div className="app-section">
+                        <div className="mb-4 flex items-center justify-between gap-3">
                             <div className="min-w-0">
                                 <h2 className="text-lg font-bold text-gray-900 dark:text-gray-50 sm:text-xl md:text-2xl">
                                     Recent Transactions
                                 </h2>
                                 <p className="mt-0.5 text-xs text-gray-600 dark:text-gray-400 sm:mt-1 sm:text-sm">
-                                    {isHomeSearchOpen && hasActiveTransactionSearch
-                                        ? `${transactionSearchResults.length} result${transactionSearchResults.length !== 1 ? 's' : ''} found | ${transactionSearchScopeLabel}`
-                                        : isHomeSearchOpen
-                                        ? `Type to search (${transactionSearchScopeLabel.toLowerCase()})...`
-                                        : `Showing ${Math.min(visibleHomeTransactions.length, homeTransactions.length)} of ${homeTransactions.length} transaction${homeTransactions.length !== 1 ? 's' : ''}`}
+                                    {isTransactionSearchOpen && hasActiveTransactionSearch
+                                        ? `${transactionSearchResults.length} result${transactionSearchResults.length !== 1 ? 's' : ''} | ${transactionSearchScopeLabel}`
+                                        : isTransactionSearchOpen
+                                            ? transactionSearchScopeLabel
+                                            : `Showing ${Math.min(visibleHomeTransactions.length, homeTransactions.length)} of ${homeTransactions.length} transaction${homeTransactions.length !== 1 ? 's' : ''}`}
                                 </p>
                             </div>
 
-                            {/* Search Icon or Animated Search Bar */}
-                            <div className="flex items-center gap-2 self-end sm:self-center">
-                                {!isHomeSearchOpen ? (
-                                    <button
-                                        type="button"
-                                        onClick={handleOpenHomeSearch}
-                                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-slate-200/80 bg-white/80 text-slate-700 shadow-sm backdrop-blur-xl transition-[transform,colors,box-shadow] duration-200 hover:border-blue-300 hover:bg-sky-50/70 hover:text-blue-600 hover:shadow-md active:scale-95 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:border-blue-500/50 dark:hover:bg-slate-800 dark:hover:text-blue-400"
-                                        title="Search transactions"
-                                        aria-label="Search transactions"
-                                    >
-                                        <Search size={18} />
-                                    </button>
-                                ) : (
-                                    <div className="flex w-full items-center gap-2 transition-all duration-300 ease-out sm:w-auto">
-                                        <div className="relative flex w-full items-center sm:w-72 md:w-80">
-                                            <Search size={16} className="pointer-events-none absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                                            <input
-                                                ref={homeSearchInputRef}
-                                                id="home-transaction-search-input"
-                                                type="search"
-                                                value={transactionSearchQuery}
-                                                onChange={(event) => setTransactionSearchQuery(event.target.value)}
-                                                onKeyDown={(event) => {
-                                                    if (event.key === 'Escape') {
-                                                        handleCloseHomeSearch();
-                                                    }
-                                                }}
-                                                placeholder="Search transactions..."
-                                                autoComplete="off"
-                                                className="h-10 w-full rounded-2xl border border-blue-400/90 bg-white/95 pl-9 pr-8 text-sm font-medium text-slate-900 shadow-sm outline-none transition-all placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-blue-500/70 dark:bg-slate-900/90 dark:text-slate-50 dark:placeholder:text-slate-500"
-                                            />
-                                            {transactionSearchQuery && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setTransactionSearchQuery('')}
-                                                    className="absolute right-2.5 flex h-5 w-5 items-center justify-center rounded-full text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                                                    title="Clear search query"
-                                                    aria-label="Clear search query"
-                                                >
-                                                    <X size={13} />
-                                                </button>
-                                            )}
-                                        </div>
-
-                                        {hasSelectedTransactionSearchRange && (
-                                            <label
-                                                htmlFor="home-search-range-toggle"
-                                                className="flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-white/80 px-2.5 text-xs font-semibold text-slate-700 shadow-sm backdrop-blur-xl transition hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:bg-slate-800"
-                                                title={selectedTransactionSearchRangeLabel}
-                                            >
-                                                <input
-                                                    id="home-search-range-toggle"
-                                                    type="checkbox"
-                                                    checked={searchWithinSelectedRange}
-                                                    onChange={(e) => setSearchWithinSelectedRange(e.target.checked)}
-                                                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 accent-blue-600"
-                                                />
-                                                <span className="hidden xs:inline">Range</span>
-                                            </label>
-                                        )}
-
-                                        <button
-                                            type="button"
-                                            onClick={handleCloseHomeSearch}
-                                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-slate-200/80 bg-white/80 text-slate-500 shadow-sm backdrop-blur-xl transition hover:bg-slate-100 hover:text-slate-800 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                                            title="Close search"
-                                            aria-label="Close search"
-                                        >
-                                            <X size={18} />
-                                        </button>
-                                    </div>
-                                )}
-                            </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (isTransactionSearchOpen) {
+                                        setIsTransactionSearchOpen(false);
+                                        setTransactionSearchQuery('');
+                                        return;
+                                    }
+                                    setIsTransactionSearchOpen(true);
+                                }}
+                                aria-expanded={isTransactionSearchOpen}
+                                aria-label={isTransactionSearchOpen ? 'Close transaction search' : 'Search transactions'}
+                                title={isTransactionSearchOpen ? 'Close transaction search' : 'Search transactions'}
+                                className={`${isTransactionSearchOpen ? FreeBlueBtn : FreeWhiteBtn} h-10 w-10 shrink-0 justify-center! p-0! sm:h-11 sm:w-11`}
+                            >
+                                {isTransactionSearchOpen ? <X size={18} /> : <Search size={18} />}
+                            </button>
                         </div>
 
-                        {/* Search Results OR Normal Visible Transactions */}
-                        {isHomeSearchOpen && hasActiveTransactionSearch ? (
-                            transactionSearchResults.length > 0 ? (
-                                <>
-                                    {renderTransactionGrid(visibleSearchResults)}
+                        {isTransactionSearchOpen && (
+                            <div className="app-border-soft mb-4 flex flex-col gap-3 rounded-[1.75rem] bg-white/78 p-3 shadow-[0_18px_48px_-30px_rgba(15,23,42,0.34)] backdrop-blur-2xl dark:bg-slate-900/58 sm:flex-row sm:items-center">
+                                <label htmlFor="transaction-search-input" className="relative flex min-w-0 flex-1 items-center">
+                                    <Search size={18} className="pointer-events-none absolute left-3.5 text-slate-400 dark:text-slate-500" />
+                                    <input
+                                        ref={transactionSearchInputRef}
+                                        id="transaction-search-input"
+                                        type="search"
+                                        value={transactionSearchQuery}
+                                        onChange={(event) => setTransactionSearchQuery(event.target.value)}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Escape') {
+                                                setIsTransactionSearchOpen(false);
+                                                setTransactionSearchQuery('');
+                                            }
+                                        }}
+                                        placeholder="Search transactions"
+                                        autoComplete="off"
+                                        className="h-12 w-full rounded-2xl border border-slate-200/80 bg-white/88 pl-11 pr-4 text-sm font-medium text-slate-900 shadow-[0_12px_30px_-24px_rgba(15,23,42,0.34)] outline-none transition-[border-color,box-shadow,background-color] duration-200 placeholder:text-slate-400 focus:border-blue-300 focus:shadow-[0_0_0_3px_rgba(59,130,246,0.16)] dark:border-slate-700/70 dark:bg-slate-950/45 dark:text-slate-50 dark:placeholder:text-slate-500 dark:focus:border-blue-500/70"
+                                    />
+                                </label>
 
-                                    {canLoadMoreSearchResults && (
-                                        <div className="mt-4 flex justify-center">
-                                            <button
-                                                type="button"
-                                                onClick={() => setSearchVisibleCount((count) => count + 24)}
-                                                className={FreeWhiteBtn}
-                                            >
-                                                Load More ({transactionSearchResults.length - visibleSearchResults.length} remaining)
-                                            </button>
-                                        </div>
-                                    )}
-                                </>
+                                <label
+                                    htmlFor="transaction-search-range-toggle"
+                                    className={`app-border-soft flex h-12 shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-slate-50/82 px-3 text-sm font-semibold text-slate-700 shadow-[0_12px_30px_-24px_rgba(15,23,42,0.34)] transition-colors duration-200 dark:bg-slate-950/35 dark:text-slate-200 ${hasSelectedTransactionSearchRange ? 'hover:bg-sky-50 dark:hover:bg-sky-500/10' : 'cursor-not-allowed opacity-55'}`}
+                                    title={hasSelectedTransactionSearchRange ? selectedTransactionSearchRangeLabel : 'No range selected'}
+                                >
+                                    <input
+                                        id="transaction-search-range-toggle"
+                                        type="checkbox"
+                                        checked={searchWithinSelectedRange && hasSelectedTransactionSearchRange}
+                                        disabled={!hasSelectedTransactionSearchRange}
+                                        onChange={(event) => setSearchWithinSelectedRange(event.target.checked)}
+                                        className="h-4 w-4 rounded border-slate-300 text-blue-600 accent-blue-600 disabled:cursor-not-allowed"
+                                    />
+                                    <span className="whitespace-nowrap">Selected range</span>
+                                </label>
+                            </div>
+                        )}
+
+                        {isTransactionSearchOpen && hasActiveTransactionSearch ? (
+                            transactionSearchResults.length > 0 ? (
+                                renderTransactionGrid(transactionSearchResults)
                             ) : (
-                                <div className="app-border-soft flex flex-col items-center justify-center rounded-[1.75rem] bg-white/75 p-8 text-center shadow-sm backdrop-blur-xl dark:bg-slate-900/55 sm:p-10">
-                                    <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500">
-                                        <Search size={22} />
-                                    </div>
-                                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 sm:text-lg">
-                                        No transactions found
-                                    </h3>
-                                    <p className="mt-1 max-w-sm text-xs text-slate-500 dark:text-slate-400 sm:text-sm">
-                                        No transactions matched "{transactionSearchQuery}". Try another keyword or clear search.
-                                    </p>
-                                    <button
-                                        type="button"
-                                        onClick={() => setTransactionSearchQuery('')}
-                                        className="mt-4 rounded-xl border border-slate-200/80 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                                    >
-                                        Clear Search
-                                    </button>
+                                <div className="app-border-soft rounded-[1.5rem] bg-white/75 p-6 text-center text-sm text-slate-500 dark:bg-slate-900/50 dark:text-slate-400">
+                                    No matching transactions found.
                                 </div>
                             )
                         ) : (
@@ -2327,10 +2237,10 @@ function App() {
                                     <div className="mt-4 flex justify-center">
                                         <button
                                             type="button"
-                                            onClick={() => setHomeVisibleCount(homeTransactions.length)}
+                                            onClick={() => setHomeVisibleCount((currentCount) => Math.min(homeTransactions.length, currentCount + HOME_TRANSACTIONS_LOAD_STEP))}
                                             className={FreeWhiteBtn}
                                         >
-                                            Load All
+                                            Load More
                                         </button>
                                     </div>
                                 )}

@@ -22,7 +22,7 @@ interface FilterChipConfig {
     onClick: () => void;
 }
 
-const FILTER_CHIP_BASE_CLASS = 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full border text-xs font-semibold text-gray-900 dark:text-gray-100 transition-all duration-200 active:scale-[0.9] select-none';
+export const FILTER_CHIP_BASE_CLASS = 'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full border text-xs font-semibold text-gray-900 dark:text-gray-100 transition-all duration-200 active:scale-[0.9] select-none';
 const FILTER_CHIP_ACTIVE_CLASS = 'cursor-pointer shadow-sm hover:scale-[1.03]';
 const FILTER_CHIP_INACTIVE_CLASS = 'cursor-pointer hover:scale-[0.97]';
 // const FILTER_CHIP_DOT_CLASS = 'h-2.5 w-2.5 rounded-full shrink-0 border border-black/10 dark:border-white/20';

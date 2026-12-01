@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, RotateCcw, Download, Upload, Cloud, LogOut, Zap, Landmark, Plus, GripVertical, Check, Clock, CloudOff } from 'lucide-react';
 import type { Category, FinanceData } from '../types/finance.types';
 import { useAuth } from '../context/AuthContext';
 // import { useDarkMode } from '../context/DarkModeContext';
-import { FreeBlueBtn, FreeWhiteBtn, settingBtnDangerClass, settingBtnDetailTextClass, settingBtnInteractiveClass } from '../constants/TailwindClasses';
+import { FreeBlueBtn, FreeRedBtn, FreeWhiteBtn, ModalHeader, ModalOut, ModalPopUp, settingBtnDangerClass, settingBtnDetailTextClass, settingBtnInteractiveClass } from '../constants/TailwindClasses';
 import { PINManagement } from './PINManagement';
 import { SyncStatusIndicator } from './SyncStatusIndicator';
 import { getIncludedNetBalanceAccountIds } from '../services/storageService';
@@ -25,6 +26,14 @@ const SETTINGS_ITEM_SURFACE = 'app-border-surface rounded-2xl bg-white/80 px-4 p
 const SETTINGS_MUTED_SURFACE = 'app-border-surface rounded-2xl bg-white/80 px-4 py-3 shadow-sm dark:bg-slate-900/58';
 const SETTINGS_DASHED_SURFACE = 'rounded-2xl border border-dashed border-slate-300/80 bg-white/45 px-4 py-3 text-sm text-slate-600 dark:border-slate-600/65 dark:bg-slate-900/42 dark:text-slate-300';
 const CATEGORY_SORT_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+interface ConfirmDialogConfig {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone?: 'danger' | 'primary';
+    onConfirm: () => void | Promise<void>;
+}
 
 const arraysMatch = (left: string[], right: string[]) => {
     return left.length === right.length && left.every((value, index) => value === right[index]);
@@ -135,6 +144,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const { user, isGuest, logout } = useAuth();
     // const { isDarkMode, toggleDarkMode } = useDarkMode();
     const [localUser, setLocalUser] = useState<string>('');
+    const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogConfig | null>(null);
+    const [isConfirmingAction, setIsConfirmingAction] = useState(false);
+    const [netBalanceFeedback, setNetBalanceFeedback] = useState('');
+    const [settingsFeedback, setSettingsFeedback] = useState<{ tone: 'error' | 'success'; message: string } | null>(null);
 
     useEffect(() => {
         if (financeData) {
@@ -291,10 +304,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             : [...selectedNetBalanceAccountIds, accountId];
 
         if (nextSelectedAccountIds.length === 0) {
-            alert('Please keep at least one account selected for net balance.');
+            setNetBalanceFeedback('Keep at least one account selected for net balance.');
             return;
         }
 
+        setNetBalanceFeedback('');
         setSelectedNetBalanceAccountIds(nextSelectedAccountIds);
         onUpdateNetBalanceAccounts(nextSelectedAccountIds);
     };
@@ -319,8 +333,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         const trimmedCategoryName = editingCategoryName.trim();
         if (!trimmedCategoryName) {
-            alert('Category name is required.');
-            showCategoryFeedback('error', 'Could not update category name.');
+            showCategoryFeedback('error', 'Category name is required.');
             return;
         }
 
@@ -331,7 +344,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         const didRenameCategory = onRenameCategory(category.id, trimmedCategoryName);
         if (!didRenameCategory) {
-            showCategoryFeedback('error', 'Could not update category name.');
+            showCategoryFeedback('error', 'Could not update category name. Name may already exist.');
             return;
         }
 
@@ -506,16 +519,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         };
     }, [draggedCategoryId, onReorderCategories]);
 
-    const deleteCategory = (categoryId: string) => {
-        if (!window.confirm('Are you sure you want to delete this category? This action cannot be undone, and transactions assigned to this category will be uncategorized.')) return;
+    const executeConfirmDialog = async () => {
+        if (!confirmDialog || isConfirmingAction) return;
 
-        if (!onDeleteCategory) return;
-        const success = onDeleteCategory(categoryId);
-        if (!success) {
-            showCategoryFeedback('error', 'Could not delete category.');
-            return;
+        setIsConfirmingAction(true);
+        try {
+            await confirmDialog.onConfirm();
+            setConfirmDialog(null);
+        } finally {
+            setIsConfirmingAction(false);
         }
-        showCategoryFeedback('success', 'Category deleted.');
+    };
+
+    const deleteCategory = (categoryId: string) => {
+        if (!onDeleteCategory) return;
+
+        setConfirmDialog({
+            title: 'Delete category?',
+            message: 'This action cannot be undone, and transactions assigned to this category will be uncategorized.',
+            confirmLabel: 'Delete category',
+            tone: 'danger',
+            onConfirm: () => {
+                const success = onDeleteCategory(categoryId);
+                if (!success) {
+                    showCategoryFeedback('error', 'Could not delete category.');
+                    return;
+                }
+                showCategoryFeedback('success', 'Category deleted.');
+            },
+        });
     };
 
     const handleAddCategory = (event: React.FormEvent) => {
@@ -524,14 +556,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         const trimmedCategoryName = newCategoryName.trim();
         if (!trimmedCategoryName) {
-            alert('Category name is required.');
-            showCategoryFeedback('error', 'Could not add category.');
+            showCategoryFeedback('error', 'Category name is required.');
             return;
         }
 
         const didAddCategory = onAddCategory(trimmedCategoryName, hexToColorNumber(newCategoryColorHex));
         if (!didAddCategory) {
-            showCategoryFeedback('error', 'Could not add category.');
+            showCategoryFeedback('error', 'Could not add category. A category with this name may already exist.');
             return;
         }
 
@@ -540,70 +571,106 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         showCategoryFeedback('success', 'Category added.');
     };
 
-    const handleBackupToFirebase = async () => {
+    const handleBackupToFirebase = () => {
         if (!onBackupToFirebase) return;
-        if (!window.confirm('Back up your current local data to Firebase now?')) return;
 
-        setIsBackingUp(true);
-        setActionStatus('backup', setBackupStatus, 'idle');
-        try {
-            await onBackupToFirebase();
-            setActionStatus('backup', setBackupStatus, 'success');
-        } catch (error) {
-            console.error('Backup error:', error);
-            setActionStatus('backup', setBackupStatus, 'error');
-            const errorMessage = getErrorMessage(error, 'An unknown error occurred during backup.');
-            alert('Backup Failed:\n\n' + errorMessage);
-        } finally {
-            setIsBackingUp(false);
-        }
+        setConfirmDialog({
+            title: 'Sync to cloud?',
+            message: 'Back up your current local data to Firebase now?',
+            confirmLabel: 'Sync now',
+            tone: 'primary',
+            onConfirm: async () => {
+                setSettingsFeedback(null);
+                setIsBackingUp(true);
+                setActionStatus('backup', setBackupStatus, 'idle');
+                try {
+                    await onBackupToFirebase();
+                    setActionStatus('backup', setBackupStatus, 'success');
+                } catch (error) {
+                    console.error('Backup error:', error);
+                    setActionStatus('backup', setBackupStatus, 'error');
+                    setSettingsFeedback({
+                        tone: 'error',
+                        message: getErrorMessage(error, 'An unknown error occurred during backup.'),
+                    });
+                } finally {
+                    setIsBackingUp(false);
+                }
+            },
+        });
     };
 
-    const handleLogout = async () => {
-        const confirmationMessage = isGuest
-            ? 'Exit guest session and return to sign in?'
-            : 'Are you sure you want to logout?';
-
-        if (window.confirm(confirmationMessage)) {
-            try {
-                await logout();
-                onClose();
-            } catch (error) {
-                console.error('Logout error:', error);
-                alert('Failed to logout');
-            }
-        }
+    const handleLogout = () => {
+        setConfirmDialog({
+            title: isGuest ? 'Exit guest session?' : 'Logout?',
+            message: isGuest
+                ? 'Exit guest session and return to sign in?'
+                : 'Are you sure you want to logout?',
+            confirmLabel: isGuest ? 'Exit guest session' : 'Logout',
+            tone: 'danger',
+            onConfirm: async () => {
+                try {
+                    setSettingsFeedback(null);
+                    await logout();
+                    onClose();
+                } catch (error) {
+                    console.error('Logout error:', error);
+                    setSettingsFeedback({
+                        tone: 'error',
+                        message: getErrorMessage(error, 'Failed to logout.'),
+                    });
+                }
+            },
+        });
     };
 
-    const handleSyncFromFirebase = async () => {
+    const handleSyncFromFirebase = () => {
         if (!onSyncFromFirebase) return;
-        if (!window.confirm('Restore local data from Firebase backup now? This replaces current local data.')) return;
 
-        setIsSyncing(true);
-        setActionStatus('sync', setRestoreStatus, 'idle');
-        try {
-            await onSyncFromFirebase();
-            setActionStatus('sync', setRestoreStatus, 'success');
-        } catch (error) {
-            console.error('Sync error:', error);
-            setActionStatus('sync', setRestoreStatus, 'error');
-            const errorMessage = getErrorMessage(error, 'An unknown error occurred during sync.');
-            alert('Sync Failed:\n\n' + errorMessage);
-        } finally {
-            setIsSyncing(false);
-        }
+        setConfirmDialog({
+            title: 'Restore from cloud?',
+            message: 'Restore local data from Firebase backup now? This replaces current local data.',
+            confirmLabel: 'Restore data',
+            tone: 'primary',
+            onConfirm: async () => {
+                setSettingsFeedback(null);
+                setIsSyncing(true);
+                setActionStatus('sync', setRestoreStatus, 'idle');
+                try {
+                    await onSyncFromFirebase();
+                    setActionStatus('sync', setRestoreStatus, 'success');
+                } catch (error) {
+                    console.error('Sync error:', error);
+                    setActionStatus('sync', setRestoreStatus, 'error');
+                    setSettingsFeedback({
+                        tone: 'error',
+                        message: getErrorMessage(error, 'An unknown error occurred during sync.'),
+                    });
+                } finally {
+                    setIsSyncing(false);
+                }
+            },
+        });
     };
 
-    const handleGetSampleData = (): boolean => {
-        if (!onGetSampleData) return false;
-        if (!window.confirm('Replace your current data with sample data?')) return false;
-        onGetSampleData();
-        return true;
+    const handleGetSampleData = () => {
+        if (!onGetSampleData) return;
+
+        setConfirmDialog({
+            title: 'Use sample data?',
+            message: 'Replace your current data with sample data?',
+            confirmLabel: 'Load sample data',
+            tone: 'primary',
+            onConfirm: () => {
+                setSettingsFeedback(null);
+                onGetSampleData();
+                setActionStatus('sample', setSampleDataStatus, 'success');
+            },
+        });
     };
 
-    const handleDownload = () => {
+    const performDownload = () => {
         if (!financeData) return;
-        if (!window.confirm('Download a backup file of your current data?')) return;
 
         let dataStr = JSON.stringify(financeData, null, 2);
 
@@ -624,25 +691,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         URL.revokeObjectURL(url);
     };
 
-    const triggerImportFlow = () => {
-        if (!window.confirm('Import data from a JSON file? This will replace your current local data.')) {
+    const handleDownload = () => {
+        if (!financeData) {
+            setSettingsFeedback({
+                tone: 'error',
+                message: 'No workspace data is loaded yet to download.',
+            });
             return;
         }
-        fileInputRef.current?.click();
+
+        setConfirmDialog({
+            title: 'Download backup?',
+            message: 'Download a backup JSON file of your current data?',
+            confirmLabel: 'Download',
+            tone: 'primary',
+            onConfirm: () => {
+                setSettingsFeedback(null);
+                performDownload();
+            },
+        });
+    };
+
+    const triggerImportFlow = () => {
+        setConfirmDialog({
+            title: 'Import from file?',
+            message: 'Import data from a JSON file? This will replace your current local data.',
+            confirmLabel: 'Choose file',
+            tone: 'primary',
+            onConfirm: () => {
+                setSettingsFeedback(null);
+                fileInputRef.current?.click();
+            },
+        });
     };
 
     const handleReset = () => {
-        if (window.confirm('Are you sure you want to reset all data? This will clear your local data only - your Firebase backup (if any) will remain safe.')) {
-            onReset();
-            if (onResetClick) {
-                onResetClick();
-            }
-            onClose();
-        }
+        setConfirmDialog({
+            title: 'Reset all data?',
+            message: 'This will clear your local data only - your Firebase backup (if any) will remain safe.',
+            confirmLabel: 'Reset all data',
+            tone: 'danger',
+            onConfirm: () => {
+                setSettingsFeedback(null);
+                onReset();
+                if (onResetClick) {
+                    onResetClick();
+                }
+                onClose();
+            },
+        });
     };
 
     const handleImport = (event: React.ChangeEvent<HTMLInputElement>) => {
         setActionStatus('import', setImportStatus, 'idle');
+        setSettingsFeedback(null);
 
         const file = event.target.files?.[0];
         if (!file) return;
@@ -662,12 +764,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setActionStatus('import', setImportStatus, 'success');
                 } else {
                     setActionStatus('import', setImportStatus, 'error');
-                    alert('Invalid data format in the imported file.');
+                    setSettingsFeedback({
+                        tone: 'error',
+                        message: 'Invalid data format in the imported file.',
+                    });
                 }
             } catch (error) {
                 console.error('Import error:', error);
                 setActionStatus('import', setImportStatus, 'error');
-                alert('Error importing file. Please make sure it\'s a valid JSON file.');
+                setSettingsFeedback({
+                    tone: 'error',
+                    message: 'Error importing file. Please make sure it is a valid JSON file.',
+                });
             }
         };
         reader.readAsText(file);
@@ -796,6 +904,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     <span className={settingBtnDetailTextClass}>No accounts available.</span>
                                 )}
                             </div>
+                            {netBalanceFeedback && (
+                                <p className="text-xs text-red-700 dark:text-red-300">{netBalanceFeedback}</p>
+                            )}
                         </SettingsSection>
 
                         <SettingsSection
@@ -956,14 +1067,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             title="Safeguard data"
                             description="Download, import, back up, or restore the local workspace behind this device."
                         >
+                            {settingsFeedback && (
+                                <div className={`rounded-2xl border px-4 py-3 text-xs font-medium ${settingsFeedback.tone === 'error'
+                                    ? 'border-red-200/70 bg-red-50/80 text-red-700 dark:border-red-800/60 dark:bg-red-950/35 dark:text-red-300'
+                                    : 'border-green-200/70 bg-green-50/80 text-green-700 dark:border-green-800/60 dark:bg-green-950/35 dark:text-green-300'
+                                    }`}>
+                                    {settingsFeedback.message}
+                                </div>
+                            )}
+
                             <button
+                                type="button"
                                 onClick={handleDownload}
+                                disabled={!financeData}
                                 className={getActionButtonClasses('idle')}
                             >
                                 <Download size={18} />
                                 <div className="flex flex-col items-start">
                                     <span>Download your data</span>
-                                    <span className={settingBtnDetailTextClass}>Export a JSON backup to your device</span>
+                                    <span className={settingBtnDetailTextClass}>
+                                        {financeData ? 'Export a JSON backup to your device' : 'No workspace data loaded yet'}
+                                    </span>
                                 </div>
                             </button>
 
@@ -1044,10 +1168,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             description="Jump into sample data fast when you want to demo or explore the app."
                         >
                             <button
-                                onClick={() => {
-                                    if (!handleGetSampleData()) return;
-                                    setActionStatus('sample', setSampleDataStatus, 'success');
-                                }}
+                                type="button"
+                                onClick={handleGetSampleData}
                                 className={getActionButtonClasses(sampleDataStatus)}
                             >
                                 <Zap size={18} />
@@ -1064,6 +1186,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </button>
 
                             <button
+                                type="button"
                                 onClick={triggerImportFlow}
                                 className={getActionButtonClasses(importStatus)}
                             >
@@ -1094,6 +1217,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             description="These actions affect your local workspace or your current sign-in session."
                         >
                             <button
+                                type="button"
                                 onClick={handleReset}
                                 className={settingBtnDangerClass}
                             >
@@ -1106,6 +1230,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                             {(user || isGuest) && (
                                 <button
+                                    type="button"
                                     onClick={handleLogout}
                                     className={settingBtnDangerClass}
                                 >
@@ -1123,7 +1248,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
             </div>
 
-            {draggedCategory && dragOverlay && (
+            {confirmDialog && typeof document !== 'undefined' && createPortal(
+                <div
+                    className={`${ModalOut} z-[70] app-modal-backdrop-enter`}
+                    onClick={() => {
+                        if (!isConfirmingAction) {
+                            setConfirmDialog(null);
+                        }
+                    }}
+                >
+                    <div
+                        className={`${ModalPopUp} max-w-sm sm:max-w-md app-modal-panel-enter`}
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <div className={ModalHeader}>
+                            <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-50">
+                                {confirmDialog.title}
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setConfirmDialog(null)}
+                                disabled={isConfirmingAction}
+                                className={FreeWhiteBtn}
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className="space-y-5 p-6">
+                            <p className="text-sm text-slate-600 dark:text-slate-300">
+                                {confirmDialog.message}
+                            </p>
+
+                            <div className="flex flex-wrap justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setConfirmDialog(null)}
+                                    disabled={isConfirmingAction}
+                                    className={FreeWhiteBtn}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        void executeConfirmDialog();
+                                    }}
+                                    disabled={isConfirmingAction}
+                                    className={confirmDialog.tone === 'danger' ? FreeRedBtn : FreeBlueBtn}
+                                >
+                                    {isConfirmingAction ? 'Working...' : confirmDialog.confirmLabel}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>,
+                document.body,
+            )}
+
+            {draggedCategory && dragOverlay && typeof document !== 'undefined' && createPortal(
                 <div
                     className="pointer-events-none fixed z-[80]"
                     style={{
@@ -1145,7 +1328,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <GripVertical size={18} />
                         </span>
                     </div>
-                </div>
+                </div>,
+                document.body,
             )}
         </div>
     );
