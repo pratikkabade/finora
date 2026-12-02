@@ -69,3 +69,26 @@ export interface FinanceData {
   transactions: Transaction[];
   sharedPrefs: Record<string, string>;
 }
+
+export interface CategoryBudgetStatus {
+  categoryId: string;
+  category: Category;
+  budget: number;
+  spent: number;
+  remaining: number;
+  overspent: number;
+  percentage: number;
+  isOverBudget: boolean;
+  status: 'good' | 'warning' | 'danger';
+  transactionCount: number;
+}
+
+export interface TotalBudgetSummary {
+  totalBudget: number;
+  totalSpent: number;
+  totalRemaining: number;
+  totalOverspent: number;
+  overallPercentage: number;
+  overBudgetCount: number;
+  trackedCategoriesCount: number;
+}

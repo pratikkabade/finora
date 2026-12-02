@@ -262,7 +262,7 @@ export const OverduePlannedPaymentsSection: React.FC<OverduePlannedPaymentsSecti
                         <article key={item.id} className={dueCardClassName}>
                             <div
                                 onClick={() => toggleItemDetails(item.id)}
-                                className="flex cursor-pointer flex-col gap-4 pl-1 sm:flex-row sm:items-start sm:justify-between"
+                                className="cursor-pointer flex flex-row justify-between items-center gap-4 sm:gap-6"
                             >
                                 <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-2">
@@ -281,14 +281,15 @@ export const OverduePlannedPaymentsSection: React.FC<OverduePlannedPaymentsSecti
                                         </span>
                                     </p>
                                 </div>
-
-                                <div className={`text-left sm:text-right ${isIncome ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
-                                        Amount
-                                    </p>
-                                    <p className="mt-1 text-2xl font-bold">
-                                        {isIncome ? '+' : '-'}₹{formatNumberWithCommas(item.amount)}
-                                    </p>
+                                <div>
+                                    <div className={`text-left sm:text-right ${isIncome ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
+                                        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
+                                            Amount
+                                        </p>
+                                        <p className="mt-1 text-2xl font-bold">
+                                            {isIncome ? '+' : '-'}₹{formatNumberWithCommas(item.amount)}
+                                        </p>
+                                    </div>
                                 </div>
                             </div>
 

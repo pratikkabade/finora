@@ -573,13 +573,12 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
 
                                     <div className="shrink-0 text-right">
                                         <div
-                                            className={`mt-0.5 text-lg font-bold transition-transform duration-300 xs:text-xl ${
-                                                row.isExceeding
+                                            className={`mt-0.5 text-lg font-bold transition-transform duration-300 xs:text-xl ${row.isExceeding
                                                     ? 'text-red-600'
                                                     : row.budget > 0
                                                         ? 'text-green-600'
                                                         : 'text-slate-600 dark:text-slate-300'
-                                            }`}
+                                                }`}
                                         >
                                             {row.isExceeding
                                                 ? `+₹${formatNumberWithCommas(row.exceededBy)}`
@@ -596,9 +595,8 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
                                 {row.budget > 0 && (
                                     <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
                                         <div
-                                            className={`h-full rounded-full transition-all duration-500 ${
-                                                row.isExceeding ? 'bg-red-500' : 'bg-emerald-500'
-                                            }`}
+                                            className={`h-full rounded-full transition-all duration-500 ${row.isExceeding ? 'bg-red-500' : 'bg-emerald-500'
+                                                }`}
                                             style={{ width: `${progressPercent}%` }}
                                         />
                                     </div>
