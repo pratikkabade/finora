@@ -1,21 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
     Check,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
     Pencil,
-    SlidersHorizontal,
     X,
 } from 'lucide-react';
-import type { Category, FinanceData, Transaction } from '../types/finance.types';
+import type { Account, Category, FinanceData, Transaction } from '../types/finance.types';
 import {
     FreeBlueBtn,
     FreeWhiteBtn,
-    ModalHeader,
-    ModalOut,
-    ModalPopUp,
     SegmentedToggleItemSelected,
     SegmentedToggleItemUnselected,
     SegmentedToggleShell,
@@ -29,7 +24,6 @@ import { formatNumberWithCommas } from '../utils/numberFormatterUtils';
 import { getCurrentOrPastTransactions } from '../utils/dateUtils';
 import { sortCategoriesByOrder } from '../utils/categoryUtils';
 import { getCategoryBudgets, getWeeklyCategoryBudgets } from '../services/storageService';
-import { useAnimatedOpen } from '../hooks/useAnimatedOpen';
 
 type BudgetPeriodMode = 'month' | 'week';
 
@@ -38,6 +32,7 @@ interface CategoryBudgetsSectionProps {
     visibleAccountIds: Set<string>;
     onUpdateCategoryBudgets: (budgets: Record<string, number>, mode?: BudgetPeriodMode) => void;
     onEditTransaction: (transaction: Transaction) => void;
+    deletingTransactionIds?: string[];
 }
 
 interface CategoryBudgetRow {
@@ -49,6 +44,7 @@ interface CategoryBudgetRow {
     isExceeding: boolean;
     usagePercent: number;
     transactions: Transaction[];
+    accounts: Account[];
 }
 
 interface PeriodOption {
@@ -58,8 +54,6 @@ interface PeriodOption {
     end: number;
 }
 
-const CATEGORY_BUDGET_INITIAL_HIGHLIGHT_CAP = 8;
-const CATEGORY_BUDGET_LOAD_STEP = 4;
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
 const formatDate = (timestamp: number) => {
@@ -115,6 +109,7 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
     visibleAccountIds,
     onUpdateCategoryBudgets,
     onEditTransaction,
+    deletingTransactionIds = [],
 }) => {
     const [periodMode, setPeriodMode] = useState<BudgetPeriodMode>('month');
     const [selectedMonthKey, setSelectedMonthKey] = useState<string>(() => {
@@ -125,15 +120,11 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
         const weekStart = getWeekStartMonday(new Date());
         return `${weekStart.getFullYear()}-${String(weekStart.getMonth() + 1).padStart(2, '0')}-${String(weekStart.getDate()).padStart(2, '0')}`;
     });
-    const [extraLoadedCount, setExtraLoadedCount] = useState(0);
+    const [isAccordionOpen, setIsAccordionOpen] = useState(false);
+    const [showAllCategories, setShowAllCategories] = useState(false);
     const [expandedCategoryId, setExpandedCategoryId] = useState<string | null>(null);
     const [editingBudgetCategoryId, setEditingBudgetCategoryId] = useState<string | null>(null);
     const [budgetDraft, setBudgetDraft] = useState('');
-    const [isManageModalOpen, setIsManageModalOpen] = useState(false);
-    const [manageDraftBudgets, setManageDraftBudgets] = useState<Record<string, string>>({});
-    const [manageModalMode, setManageModalMode] = useState<BudgetPeriodMode>('month');
-
-    const { shouldRender: shouldRenderManageModal, isVisible: isManageModalVisible } = useAnimatedOpen(isManageModalOpen);
 
     const currentDate = useMemo(() => new Date(), []);
 
@@ -283,10 +274,54 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
         return map;
     }, [validExpenseTransactions, activePeriod]);
 
+    const accountsById = useMemo(
+        () => new Map(financeData.accounts.map((account) => [account.id, account])),
+        [financeData.accounts],
+    );
+
     const orderedCategories = useMemo(
         () => sortCategoriesByOrder(financeData.categories),
         [financeData.categories],
     );
+
+    const allAccountsByCategory = useMemo(() => {
+        const map = new Map<string, Account[]>();
+        const seenByCategory = new Map<string, Set<string>>();
+
+        const sortedAllTransactions = [...financeData.transactions].sort(
+            (a, b) => (b.dateTime || b.dueDate || 0) - (a.dateTime || a.dueDate || 0),
+        );
+
+        const addAccountForCategory = (categoryId: string | undefined, accountId: string) => {
+            if (!categoryId) return;
+            if (visibleAccountIds.size > 0 && !visibleAccountIds.has(accountId)) return;
+
+            const account = accountsById.get(accountId);
+            if (!account) return;
+
+            let seen = seenByCategory.get(categoryId);
+            if (!seen) {
+                seen = new Set<string>();
+                seenByCategory.set(categoryId, seen);
+            }
+            if (seen.has(account.id)) return;
+            seen.add(account.id);
+
+            const list = map.get(categoryId) ?? [];
+            list.push(account);
+            map.set(categoryId, list);
+        };
+
+        sortedAllTransactions.forEach((transaction) => {
+            addAccountForCategory(transaction.categoryId, transaction.accountId);
+        });
+
+        (financeData.plannedPaymentRules ?? []).forEach((rule) => {
+            addAccountForCategory(rule.categoryId, rule.accountId);
+        });
+
+        return map;
+    }, [financeData.transactions, financeData.plannedPaymentRules, visibleAccountIds, accountsById]);
 
     const sortedRows = useMemo<CategoryBudgetRow[]>(() => {
         return orderedCategories
@@ -298,6 +333,23 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
                 const exceededBy = isExceeding ? Math.round((spent - budget) * 100) / 100 : 0;
                 const remaining = budget > 0 && !isExceeding ? Math.round((budget - spent) * 100) / 100 : 0;
                 const usagePercent = budget > 0 ? Math.round((spent / budget) * 100) : 0;
+                const seenAccountIds = new Set<string>();
+                const periodAccounts: Account[] = [];
+
+                transactions.forEach((transaction) => {
+                    if (seenAccountIds.has(transaction.accountId)) {
+                        return;
+                    }
+                    seenAccountIds.add(transaction.accountId);
+                    const account = accountsById.get(transaction.accountId);
+                    if (account) {
+                        periodAccounts.push(account);
+                    }
+                });
+
+                const accounts = periodAccounts.length > 0
+                    ? periodAccounts
+                    : (allAccountsByCategory.get(category.id) ?? []);
 
                 return {
                     category,
@@ -308,6 +360,7 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
                     isExceeding,
                     usagePercent,
                     transactions,
+                    accounts,
                 };
             })
             .sort((rowA, rowB) => {
@@ -330,7 +383,7 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
                 }
                 return (Number(rowA.category.orderNum) || 0) - (Number(rowB.category.orderNum) || 0);
             });
-    }, [orderedCategories, periodExpensesByCategory, activeBudgets]);
+    }, [orderedCategories, periodExpensesByCategory, activeBudgets, accountsById, allAccountsByCategory]);
 
     const exceedingRows = useMemo(() => sortedRows.filter((row) => row.isExceeding), [sortedRows]);
     const totalExceededAmount = useMemo(
@@ -338,14 +391,11 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
         [exceedingRows],
     );
 
-    const initialHighlightVisibleCount = Math.min(exceedingRows.length, CATEGORY_BUDGET_INITIAL_HIGHLIGHT_CAP);
-    const targetVisibleCount = Math.min(sortedRows.length, initialHighlightVisibleCount + extraLoadedCount);
     const visibleRows = useMemo(
-        () => sortedRows.slice(0, targetVisibleCount),
-        [sortedRows, targetVisibleCount],
+        () => (showAllCategories ? sortedRows : exceedingRows),
+        [showAllCategories, sortedRows, exceedingRows],
     );
-    const canLoadMore = visibleRows.length < sortedRows.length;
-    const isShowingBeyondHighlights = extraLoadedCount > 0;
+    const hasHiddenNonExceeding = sortedRows.length > exceedingRows.length;
 
     const expandedRow = useMemo(
         () => sortedRows.find((row) => row.category.id === expandedCategoryId) ?? null,
@@ -386,254 +436,291 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
         });
     };
 
-    const populateManageDrafts = (mode: BudgetPeriodMode) => {
-        const sourceBudgets = mode === 'month' ? monthlyBudgets : weeklyBudgets;
-        const nextDrafts: Record<string, string> = {};
-        orderedCategories.forEach((category) => {
-            const amount = sourceBudgets[category.id] ?? 0;
-            nextDrafts[category.id] = amount > 0 ? String(amount) : '';
-        });
-        setManageDraftBudgets(nextDrafts);
-    };
-
-    const openManageModal = () => {
-        setManageModalMode(periodMode);
-        populateManageDrafts(periodMode);
-        setIsManageModalOpen(true);
-    };
-
-    const handleSwitchManageModalMode = (nextMode: BudgetPeriodMode) => {
-        setManageModalMode(nextMode);
-        populateManageDrafts(nextMode);
-    };
-
-    const handleSaveManageBudgets = (event: React.FormEvent) => {
-        event.preventDefault();
-        const nextBudgets: Record<string, number> = {};
-
-        orderedCategories.forEach((category) => {
-            const raw = manageDraftBudgets[category.id] ?? '';
-            const parsed = Number.parseFloat(raw);
-            nextBudgets[category.id] = Number.isFinite(parsed) && parsed > 0
-                ? Math.round(parsed * 100) / 100
-                : 0;
-        });
-
-        onUpdateCategoryBudgets(nextBudgets, manageModalMode);
-        setIsManageModalOpen(false);
-    };
+    const hasExceededBudgets = exceedingRows.length > 0;
+    const accordionShellClassName = hasExceededBudgets
+        ? 'flex flex-col gap-3 rounded-[1.75rem] border-2 border-red-300/85 bg-red-50/78 p-4 shadow-[0_22px_60px_-34px_rgba(225,29,72,0.28)] backdrop-blur-2xl dark:border-red-700/85 dark:bg-red-950/30 sm:p-5'
+        : 'app-border-surface flex flex-col gap-3 rounded-[1.75rem] bg-white/78 p-4 shadow-[0_22px_60px_-34px_rgba(15,23,42,0.24)] ring-1 ring-slate-200/80 backdrop-blur-2xl dark:bg-slate-900/58 dark:ring-slate-800/70 sm:p-5';
 
     return (
         <section className="app-section mb-6" aria-label="Category budgets">
-            <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                <div className="min-w-0">
-                    <h2 className="text-lg font-bold text-gray-900 dark:text-gray-50 sm:text-xl md:text-2xl">
-                        Category Budgets
-                    </h2>
-                    <p className="mt-0.5 text-xs text-gray-600 dark:text-gray-400 sm:mt-1 sm:text-sm">
-                        {activePeriod?.label ?? ''} ·{' '}
-                        {exceedingRows.length > 0 ? (
-                            <span className="font-semibold text-red-600 dark:text-red-400">
-                                {exceedingRows.length} exceeding by ₹{formatNumberWithCommas(totalExceededAmount)}
-                            </span>
-                        ) : (
-                            <span className="font-semibold text-green-600 dark:text-green-400">
-                                All budgets on track · ₹0 exceeding
-                            </span>
-                        )}
-                        {' '}· Showing {visibleRows.length} of {sortedRows.length}
-                    </p>
-                </div>
-
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center lg:justify-end">
-                    <div className={`${SegmentedToggleShell} w-full sm:w-44`}>
-                        <div className={SegmentedToggleTrack}>
-                            <div
-                                className={`${SegmentedToggleThumb} ${periodMode === 'week' ? 'translate-x-full' : 'translate-x-0'}`}
-                            />
-                            <button
-                                type="button"
-                                onClick={() => setPeriodMode('month')}
-                                className={periodMode === 'month' ? SegmentedToggleItemSelected : SegmentedToggleItemUnselected}
-                                aria-pressed={periodMode === 'month'}
-                            >
-                                Month
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setPeriodMode('week')}
-                                className={periodMode === 'week' ? SegmentedToggleItemSelected : SegmentedToggleItemUnselected}
-                                aria-pressed={periodMode === 'week'}
-                            >
-                                Week
-                            </button>
-                        </div>
-                    </div>
-
-                    <div className="app-border-soft flex w-full items-center justify-between gap-1 rounded-2xl bg-white/80 p-1 shadow-[0_14px_34px_-24px_rgba(15,23,42,0.34)] backdrop-blur-xl dark:bg-slate-900/60 sm:w-auto">
-                        <button
-                            type="button"
-                            onClick={() => handleStepPeriod('prev')}
-                            disabled={!hasPrevPeriod}
-                            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50"
-                            aria-label={`Previous ${periodMode}`}
-                        >
-                            <ChevronLeft size={16} />
-                        </button>
-
-                        <div className="relative min-w-0 flex-1 sm:min-w-[10.5rem]">
-                            <div className="flex items-center justify-center gap-1.5 px-2 py-1 text-center text-sm font-semibold text-slate-900 dark:text-slate-50">
-                                <span className="truncate">{activePeriod?.label ?? 'Select period'}</span>
-                                <ChevronDown size={14} className="shrink-0 text-slate-500 dark:text-slate-400" />
-                            </div>
-                            <select
-                                value={activePeriod?.key ?? ''}
-                                onChange={(event) => handleSelectPeriodKey(event.target.value)}
-                                aria-label={`Select ${periodMode} for category budgets`}
-                                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                            >
-                                {activePeriodOptions.map((option) => (
-                                    <option key={option.key} value={option.key}>
-                                        {option.label}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-
-                        <button
-                            type="button"
-                            onClick={() => handleStepPeriod('next')}
-                            disabled={!hasNextPeriod}
-                            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50"
-                            aria-label={`Next ${periodMode}`}
-                        >
-                            <ChevronRight size={16} />
-                        </button>
-                    </div>
-
+            <div className={accordionShellClassName}>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 lg:flex-nowrap">
                     <button
                         type="button"
-                        onClick={openManageModal}
-                        className={`${FreeWhiteBtn} w-full justify-center! whitespace-nowrap sm:w-auto sm:justify-start!`}
+                        onClick={() => setIsAccordionOpen((open) => !open)}
+                        aria-expanded={isAccordionOpen}
+                        aria-controls="category-budgets-panel"
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
                     >
-                        <SlidersHorizontal size={16} />
-                        <span>Manage Budget</span>
+                        <span
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border text-base font-bold ${hasExceededBudgets
+                                    ? 'border-red-200/80 bg-red-100/90 text-red-600 dark:border-red-800/70 dark:bg-red-950/55 dark:text-red-300'
+                                    : 'border-emerald-200/80 bg-emerald-50 text-emerald-600 dark:border-emerald-800/70 dark:bg-emerald-950/45 dark:text-emerald-300'
+                                }`}
+                        >
+                            {exceedingRows.length}
+                        </span>
+                        <div className="min-w-0">
+                            <h2 className="truncate text-lg font-bold text-gray-900 dark:text-gray-50 sm:text-xl">
+                                Category Budgets
+                            </h2>
+                            <p className="mt-0.5 truncate text-xs text-gray-600 dark:text-gray-400 sm:text-sm">
+                                {hasExceededBudgets ? (
+                                    <span className="font-semibold text-red-600 dark:text-red-400">
+                                        +₹{formatNumberWithCommas(totalExceededAmount)} exceeding
+                                    </span>
+                                ) : (
+                                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                        ₹0 exceeding
+                                    </span>
+                                )}
+                            </p>
+                        </div>
                     </button>
+
+                    <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-nowrap">
+                        <div className={`${SegmentedToggleShell} w-32 shrink-0 sm:w-36`}>
+                            <div className={SegmentedToggleTrack}>
+                                <div
+                                    className={`${SegmentedToggleThumb} ${periodMode === 'week' ? 'translate-x-full' : 'translate-x-0'}`}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setPeriodMode('month')}
+                                    className={`${periodMode === 'month' ? SegmentedToggleItemSelected : SegmentedToggleItemUnselected} px-2.5! py-1.5! text-xs! sm:text-sm!`}
+                                    aria-pressed={periodMode === 'month'}
+                                >
+                                    Month
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setPeriodMode('week')}
+                                    className={`${periodMode === 'week' ? SegmentedToggleItemSelected : SegmentedToggleItemUnselected} px-2.5! py-1.5! text-xs! sm:text-sm!`}
+                                    aria-pressed={periodMode === 'week'}
+                                >
+                                    Week
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="app-border-soft flex min-w-0 flex-1 items-center justify-between gap-1 rounded-2xl bg-white/80 p-1 shadow-[0_14px_34px_-24px_rgba(15,23,42,0.34)] backdrop-blur-xl dark:bg-slate-900/60 sm:flex-initial">
+                            <button
+                                type="button"
+                                onClick={() => handleStepPeriod('prev')}
+                                disabled={!hasPrevPeriod}
+                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50"
+                                aria-label={`Previous ${periodMode}`}
+                            >
+                                <ChevronLeft size={16} />
+                            </button>
+
+                            <div className="relative min-w-0 flex-1 sm:min-w-[8.5rem]">
+                                <div className="flex items-center justify-center gap-1 px-1.5 py-0.5 text-center text-xs font-semibold text-slate-900 dark:text-slate-50 sm:text-sm">
+                                    <span className="truncate">{activePeriod?.label ?? 'Select period'}</span>
+                                    <ChevronDown size={14} className="shrink-0 text-slate-500 dark:text-slate-400" />
+                                </div>
+                                <select
+                                    value={activePeriod?.key ?? ''}
+                                    onChange={(event) => handleSelectPeriodKey(event.target.value)}
+                                    aria-label={`Select ${periodMode} for category budgets`}
+                                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                                >
+                                    {activePeriodOptions.map((option) => (
+                                        <option key={option.key} value={option.key}>
+                                            {option.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={() => handleStepPeriod('next')}
+                                disabled={!hasNextPeriod}
+                                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-xl text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50"
+                                aria-label={`Next ${periodMode}`}
+                            >
+                                <ChevronRight size={16} />
+                            </button>
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={() => setIsAccordionOpen((open) => !open)}
+                            aria-expanded={isAccordionOpen}
+                            aria-controls="category-budgets-panel"
+                            aria-label={isAccordionOpen ? 'Collapse category budgets' : 'Expand category budgets'}
+                            className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border bg-white/75 text-slate-700 transition-colors dark:bg-slate-900/60 dark:text-slate-200 ${hasExceededBudgets
+                                    ? 'border-red-200/80 dark:border-red-800/70'
+                                    : 'border-slate-200/80 dark:border-slate-700/70'
+                                }`}
+                        >
+                            <ChevronDown
+                                size={18}
+                                className={`transition-transform duration-300 ${isAccordionOpen ? 'rotate-180' : ''}`}
+                            />
+                        </button>
+                    </div>
                 </div>
             </div>
 
-            {visibleRows.length === 0 ? (
-                <div className={transactionCard}>
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div>
-                            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-50 sm:text-lg">
-                                No categories exceeding budget
-                            </h3>
-                            <p className="text-xs text-gray-600 dark:text-gray-400 sm:text-sm">
-                                Only exceeding highlights are shown by default. Load more to view or edit all {sortedRows.length} category budgets.
-                            </p>
-                        </div>
-                    </div>
-                </div>
-            ) : (
-                <div className="app-stagger-grid grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
-                    {visibleRows.map((row) => {
-                        const isExpanded = expandedCategoryId === row.category.id;
-                        const categoryHex = intToHex(row.category.color);
-                        const progressPercent = row.budget > 0 ? Math.min(100, Math.round((row.spent / row.budget) * 100)) : 0;
-
-                        return (
-                            <div
-                                key={row.category.id}
-                                className={`${transactionCard} ${isExpanded ? 'ring-2 ring-blue-500/60 dark:ring-blue-400/60' : ''}`}
-                            >
-                                <div
-                                    onClick={() => toggleExpandCategory(row)}
-                                    role="button"
-                                    tabIndex={0}
-                                    onKeyDown={(event) => {
-                                        if (event.key === 'Enter' || event.key === ' ') {
-                                            event.preventDefault();
-                                            toggleExpandCategory(row);
-                                        }
-                                    }}
-                                    aria-expanded={isExpanded}
-                                    className="group mb-4 flex cursor-pointer flex-row items-start justify-between gap-3"
-                                >
-                                    <div className="min-w-0 flex-1">
-                                        <h3 className="truncate text-base font-semibold text-gray-900 transition-colors duration-300 group-hover:text-slate-950 dark:text-gray-50 dark:group-hover:text-white sm:text-lg">
-                                            {row.category.name}
-                                        </h3>
-                                        <p className="text-xs text-gray-600 dark:text-gray-400 sm:text-sm">
-                                            {row.budget > 0
-                                                ? `₹${formatNumberWithCommas(row.spent)} / ₹${formatNumberWithCommas(row.budget)}`
-                                                : `₹${formatNumberWithCommas(row.spent)} spent · No limit`}
-                                        </p>
-                                    </div>
-
-                                    <div className="shrink-0 text-right">
-                                        <div
-                                            className={`mt-0.5 text-lg font-bold transition-transform duration-300 xs:text-xl ${row.isExceeding
-                                                    ? 'text-red-600'
-                                                    : row.budget > 0
-                                                        ? 'text-green-600'
-                                                        : 'text-slate-600 dark:text-slate-300'
-                                                }`}
-                                        >
-                                            {row.isExceeding
-                                                ? `+₹${formatNumberWithCommas(row.exceededBy)}`
-                                                : row.budget > 0
-                                                    ? `₹${formatNumberWithCommas(row.remaining)}`
-                                                    : `₹${formatNumberWithCommas(row.spent)}`}
-                                        </div>
-                                        <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
-                                            {row.isExceeding ? 'exceeding' : row.budget > 0 ? 'remaining' : 'spent'}
-                                        </p>
-                                    </div>
+            {isAccordionOpen ? (
+                <div id="category-budgets-panel" className="mt-4 fade-in2">
+                    {visibleRows.length === 0 ? (
+                        <div className={transactionCard}>
+                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                <div>
+                                    <h3 className="text-base font-semibold text-gray-900 dark:text-gray-50 sm:text-lg">
+                                        No categories exceeding budget
+                                    </h3>
+                                    <p className="text-xs text-gray-600 dark:text-gray-400 sm:text-sm">
+                                        Only exceeding highlights are shown by default. View all {sortedRows.length} category budgets to inspect or edit limits.
+                                    </p>
                                 </div>
-
-                                {row.budget > 0 && (
-                                    <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-                                        <div
-                                            className={`h-full rounded-full transition-all duration-500 ${row.isExceeding ? 'bg-red-500' : 'bg-emerald-500'
-                                                }`}
-                                            style={{ width: `${progressPercent}%` }}
-                                        />
-                                    </div>
+                                {hasHiddenNonExceeding && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowAllCategories(true)}
+                                        className={`${FreeWhiteBtn} shrink-0 whitespace-nowrap`}
+                                    >
+                                        Show All Categories ({sortedRows.length})
+                                    </button>
                                 )}
-
-                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs max-sm:text-sm">
-                                    <div className="flex flex-wrap gap-2">
-                                        <button
-                                            type="button"
-                                            onClick={() => toggleExpandCategory(row)}
-                                            className={`${FILTER_CHIP_BASE_CLASS} cursor-pointer hover:scale-[0.98]`}
-                                            style={getFilterChipStyle(categoryHex, isExpanded)}
-                                        >
-                                            <span className="truncate">{row.category.name}</span>
-                                            {isExpanded && <X size={12} />}
-                                        </button>
-
-                                        {row.isExceeding ? (
-                                            <span className={`${FILTER_CHIP_BASE_CLASS} border-red-300 bg-red-100/80 text-red-700 dark:border-red-700/75 dark:bg-red-950/60 dark:text-red-300`}>
-                                                Over {row.usagePercent}%
-                                            </span>
-                                        ) : row.budget > 0 ? (
-                                            <span className={`${FILTER_CHIP_BASE_CLASS} border-emerald-300 bg-emerald-100/70 text-emerald-700 dark:border-emerald-700/75 dark:bg-emerald-950/50 dark:text-emerald-300`}>
-                                                {row.usagePercent}% used
-                                            </span>
-                                        ) : null}
-                                    </div>
-
-                                    <span className="text-xs text-gray-500 dark:text-gray-400">
-                                        {row.transactions.length} item{row.transactions.length !== 1 ? 's' : ''}
-                                    </span>
-                                </div>
                             </div>
-                        );
-                    })}
-                </div>
-            )}
+                        </div>
+                    ) : (
+                        <div className="app-stagger-grid grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
+                            {visibleRows.map((row) => {
+                                const isExpanded = expandedCategoryId === row.category.id;
+                                const categoryHex = intToHex(row.category.color);
+                                const progressPercent = row.budget > 0 ? Math.min(100, Math.round((row.spent / row.budget) * 100)) : 0;
+                                const budgetLimitPositionPercent =
+                                    row.isExceeding && row.spent > 0
+                                        ? Math.max(4, Math.min(96, (row.budget / row.spent) * 100))
+                                        : 100;
+
+                                return (
+                                    <div
+                                        key={row.category.id}
+                                        className={`${transactionCard} ${isExpanded ? 'ring-2 ring-blue-500/60 dark:ring-blue-400/60' : ''}`}
+                                    >
+                                        <div
+                                            onClick={() => toggleExpandCategory(row)}
+                                            role="button"
+                                            tabIndex={0}
+                                            onKeyDown={(event) => {
+                                                if (event.key === 'Enter' || event.key === ' ') {
+                                                    event.preventDefault();
+                                                    toggleExpandCategory(row);
+                                                }
+                                            }}
+                                            aria-expanded={isExpanded}
+                                            className="group mb-4 flex cursor-pointer flex-row items-start justify-between gap-3"
+                                        >
+                                            <div className="min-w-0 flex-1">
+                                                <h3 className="truncate text-base font-semibold text-gray-900 transition-colors duration-300 group-hover:text-slate-950 dark:text-gray-50 dark:group-hover:text-white sm:text-lg">
+                                                    {row.category.name}
+                                                </h3>
+                                                <p className="text-xs text-gray-600 dark:text-gray-400 sm:text-sm">
+                                                    {row.budget > 0
+                                                        ? `₹${formatNumberWithCommas(row.spent)} / ₹${formatNumberWithCommas(row.budget)}`
+                                                        : `₹${formatNumberWithCommas(row.spent)} spent · No limit`}
+                                                </p>
+                                            </div>
+
+                                            <div className="shrink-0 text-right">
+                                                <div
+                                                    className={`mt-0.5 text-lg font-bold transition-transform duration-300 xs:text-xl ${row.isExceeding
+                                                            ? 'text-red-600'
+                                                            : row.budget > 0
+                                                                ? 'text-green-600'
+                                                                : 'text-slate-600 dark:text-slate-300'
+                                                        }`}
+                                                >
+                                                    {row.isExceeding
+                                                        ? `+₹${formatNumberWithCommas(row.exceededBy)}`
+                                                        : row.budget > 0
+                                                            ? `₹${formatNumberWithCommas(row.remaining)}`
+                                                            : `₹${formatNumberWithCommas(row.spent)}`}
+                                                </div>
+                                                <p
+                                                    className={`text-[11px] font-medium ${row.isExceeding
+                                                            ? 'text-red-600/90 dark:text-red-400'
+                                                            : 'text-gray-500 dark:text-gray-400'
+                                                        }`}
+                                                >
+                                                    {row.isExceeding
+                                                        ? `over ${row.usagePercent}%`
+                                                        : row.budget > 0
+                                                            ? `${row.usagePercent}% used`
+                                                            : 'spent'}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        {row.budget > 0 && (
+                                            row.isExceeding ? (
+                                                <div
+                                                    className="relative mb-3 flex h-3 w-full items-center"
+                                                    title={`Budget limit: ₹${formatNumberWithCommas(row.budget)} · Exceeded by: ₹${formatNumberWithCommas(row.exceededBy)}`}
+                                                >
+                                                    <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                                                        <div
+                                                            className="h-full bg-emerald-500 transition-all duration-500"
+                                                            style={{ width: `${budgetLimitPositionPercent}%` }}
+                                                        />
+                                                        <div
+                                                            className="h-full flex-1 bg-red-500 transition-all duration-500"
+                                                        />
+                                                    </div>
+                                                    <span
+                                                        className="pointer-events-none absolute top-1/2 h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-slate-800 ring-1 ring-white dark:bg-white dark:ring-slate-900"
+                                                        style={{ left: `${budgetLimitPositionPercent}%` }}
+                                                        aria-hidden="true"
+                                                    />
+                                                </div>
+                                            ) : (
+                                                <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                                                    <div
+                                                        className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                                                        style={{ width: `${progressPercent}%` }}
+                                                    />
+                                                </div>
+                                            )
+                                        )}
+
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs max-sm:text-sm">
+                                            <div className="flex flex-wrap gap-2">
+                                                {row.accounts.map((account) => (
+                                                    <span
+                                                        key={account.id}
+                                                        className={FILTER_CHIP_BASE_CLASS}
+                                                        style={getFilterChipStyle(intToHex(account.color), false)}
+                                                    >
+                                                        <span className="truncate">{account.name}</span>
+                                                    </span>
+                                                ))}
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => toggleExpandCategory(row)}
+                                                    className={`${FILTER_CHIP_BASE_CLASS} cursor-pointer hover:scale-[0.98]`}
+                                                    style={getFilterChipStyle(categoryHex, isExpanded)}
+                                                >
+                                                    <span className="truncate">{row.category.name}</span>
+                                                    {isExpanded && <X size={12} />}
+                                                </button>
+                                            </div>
+
+                                            <span className="text-xs text-gray-500 dark:text-gray-400">
+                                                {row.transactions.length} item{row.transactions.length !== 1 ? 's' : ''}
+                                            </span>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
 
             {expandedRow && (
                 <div className="mt-4 space-y-3">
@@ -725,11 +812,23 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
 
                         {expandedRow.transactions.map((transaction) => {
                             const account = financeData.accounts.find((item) => item.id === transaction.accountId);
+                            const isDeleting = deletingTransactionIds.includes(transaction.id);
 
                             return (
-                                <div key={transaction.id} className={transactionCard}>
+                                <div
+                                    key={transaction.id}
+                                    className={`${transactionCard} ${
+                                        isDeleting
+                                            ? 'app-card-delete-exit ring-2 ring-red-400/80 bg-red-50/90 dark:bg-red-950/45 dark:ring-red-700/80'
+                                            : ''
+                                    }`}
+                                >
                                     <div
-                                        onClick={() => onEditTransaction(transaction)}
+                                        onClick={() => {
+                                            if (!isDeleting) {
+                                                onEditTransaction(transaction);
+                                            }
+                                        }}
                                         className="group mb-4 flex cursor-pointer flex-col gap-3 xs:flex-row xs:items-start xs:justify-between"
                                     >
                                         <div className="min-w-0 flex-1">
@@ -771,162 +870,29 @@ export const CategoryBudgetsSection: React.FC<CategoryBudgetsSectionProps> = ({
                 </div>
             )}
 
-            {(canLoadMore || isShowingBeyondHighlights) && (
-                <div className="mt-4 flex flex-wrap justify-center gap-2">
-                    {canLoadMore && (
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setExtraLoadedCount((currentCount) => {
-                                    const currentVisible = initialHighlightVisibleCount + currentCount;
-                                    const nextVisible = Math.min(sortedRows.length, currentVisible + CATEGORY_BUDGET_LOAD_STEP);
-                                    return Math.max(0, nextVisible - initialHighlightVisibleCount);
-                                });
-                            }}
-                            className={FreeWhiteBtn}
-                        >
-                            Load More
-                        </button>
-                    )}
-
-                    {isShowingBeyondHighlights && (
-                        <button
-                            type="button"
-                            onClick={() => setExtraLoadedCount(0)}
-                            className={FreeWhiteBtn}
-                        >
-                            Highlights Only
-                        </button>
-                    )}
-                </div>
-            )}
-
-            {shouldRenderManageModal && typeof document !== 'undefined' && createPortal(
-                <div
-                    className={`${ModalOut} z-[70] ${isManageModalVisible ? 'app-modal-backdrop-enter' : 'app-modal-backdrop-exit'}`}
-                    onClick={() => setIsManageModalOpen(false)}
-                >
-                    <div
-                        className={`${ModalPopUp} max-w-lg sm:max-w-2xl ${isManageModalVisible ? 'app-modal-panel-enter' : 'app-modal-panel-exit'}`}
-                        onClick={(event) => event.stopPropagation()}
-                    >
-                        <div className={ModalHeader}>
-                            <div>
-                                <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-50 sm:text-xl">
-                                    Manage Budgets
-                                </h3>
-                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                    Set {manageModalMode === 'month' ? 'monthly' : 'weekly'} spending limits per category
-                                </p>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => setIsManageModalOpen(false)}
-                                className={FreeWhiteBtn}
-                                aria-label="Close manage budgets"
-                            >
-                                <X size={18} />
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleSaveManageBudgets} className="space-y-4 p-5 sm:p-6">
-                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                                <div className={`${SegmentedToggleShell} w-full sm:w-44`}>
-                                    <div className={SegmentedToggleTrack}>
-                                        <div
-                                            className={`${SegmentedToggleThumb} ${manageModalMode === 'week' ? 'translate-x-full' : 'translate-x-0'}`}
-                                        />
-                                        <button
-                                            type="button"
-                                            onClick={() => handleSwitchManageModalMode('month')}
-                                            className={manageModalMode === 'month' ? SegmentedToggleItemSelected : SegmentedToggleItemUnselected}
-                                        >
-                                            Month
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleSwitchManageModalMode('week')}
-                                            className={manageModalMode === 'week' ? SegmentedToggleItemSelected : SegmentedToggleItemUnselected}
-                                        >
-                                            Week
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <span className="text-xs text-slate-500 dark:text-slate-400">
-                                    Leave blank or 0 for no limit
-                                </span>
-                            </div>
-
-                            <div className="max-h-[52vh] space-y-2.5 overflow-y-auto pr-1">
-                                {orderedCategories.map((category) => {
-                                    const categoryHex = intToHex(category.color);
-                                    const spentInActivePeriod = (periodExpensesByCategory.get(category.id) ?? []).reduce(
-                                        (sum, tx) => sum + tx.amount,
-                                        0,
-                                    );
-
-                                    return (
-                                        <div
-                                            key={category.id}
-                                            className="app-border-surface flex flex-col gap-2.5 rounded-2xl bg-white/80 p-3 dark:bg-slate-900/58 sm:flex-row sm:items-center sm:justify-between"
-                                        >
-                                            <div className="min-w-0 flex-1">
-                                                <div className="flex items-center gap-2">
-                                                    <span
-                                                        className="h-3 w-3 shrink-0 rounded-full"
-                                                        style={{ backgroundColor: categoryHex }}
-                                                    />
-                                                    <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-50">
-                                                        {category.name}
-                                                    </span>
-                                                </div>
-                                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                                    Spent in {activePeriod?.label}: ₹{formatNumberWithCommas(Math.round(spentInActivePeriod * 100) / 100)}
-                                                </p>
-                                            </div>
-
-                                            <div className="flex items-center gap-2 sm:w-44">
-                                                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">₹</span>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    step="1"
-                                                    value={manageDraftBudgets[category.id] ?? ''}
-                                                    onChange={(event) => {
-                                                        const value = event.target.value;
-                                                        setManageDraftBudgets((prev) => ({
-                                                            ...prev,
-                                                            [category.id]: value,
-                                                        }));
-                                                    }}
-                                                    placeholder="No limit"
-                                                    className="glass-input w-full px-3 py-2 text-sm text-slate-900 dark:text-slate-50"
-                                                    aria-label={`${category.name} ${manageModalMode} budget`}
-                                                />
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-
-                            <div className="flex flex-wrap justify-end gap-2 pt-2">
+                    {hasHiddenNonExceeding && visibleRows.length > 0 && (
+                        <div className="mt-4 flex flex-wrap justify-center gap-2">
+                            {!showAllCategories ? (
                                 <button
                                     type="button"
-                                    onClick={() => setIsManageModalOpen(false)}
+                                    onClick={() => setShowAllCategories(true)}
                                     className={FreeWhiteBtn}
                                 >
-                                    Cancel
+                                    Show All Categories ({sortedRows.length})
                                 </button>
-                                <button type="submit" className={FreeBlueBtn}>
-                                    Save Budgets
+                            ) : (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAllCategories(false)}
+                                    className={FreeWhiteBtn}
+                                >
+                                    Highlights Only
                                 </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>,
-                document.body,
-            )}
+                            )}
+                        </div>
+                    )}
+                </div>
+            ) : null}
         </section>
     );
 };

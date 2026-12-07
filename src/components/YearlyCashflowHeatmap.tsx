@@ -474,7 +474,7 @@ export const YearlyCashflowHeatmap: React.FC<YearlyCashflowHeatmapProps> = ({
                                         type="button"
                                         onClick={() => onSelectMonth?.(safeYear, monthGroup.monthIndex)}
                                         title={`Filter transactions for ${monthGroup.label} ${safeYear} and scroll down`}
-                                        className="mt-2.5 flex flex-col items-start gap-0.5 rounded-lg p-1 text-[9px] font-semibold leading-tight hover:bg-slate-200/60 dark:hover:bg-slate-800/80 transition-all cursor-pointer group text-left w-full"
+                                        className="mt-2.5 flex flex-col items-center gap-0.5 rounded-lg p-1 text-[9px] font-semibold leading-tight hover:bg-slate-200/60 dark:hover:bg-slate-800/80 transition-all cursor-pointer group text-left w-full"
                                     >
                                         <span className="text-green-600 dark:text-green-400 tabular-nums">
                                             +₹{formatNumberWithCommas(Math.round(monthGroup.monthIncome))}

@@ -8,6 +8,7 @@ interface TransactionTableProps {
     categories: Category[];
     onEdit?: (transaction: Transaction) => void;
     isTransactionEditable?: (transaction: Transaction) => boolean;
+    deletingTransactionIds?: string[];
 }
 
 const formatDate = (timestamp: number) => {
@@ -91,6 +92,7 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
     categories,
     onEdit,
     isTransactionEditable = () => true,
+    deletingTransactionIds = [],
 }) => {
     if (transactions.length === 0) {
         return (
@@ -119,7 +121,8 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
                             const account = accounts.find((item) => item.id === transaction.accountId);
                             const category = categories.find((item) => item.id === transaction.categoryId);
                             const timestamp = getTransactionTimestamp(transaction);
-                            const isClickable = !!onEdit && isTransactionEditable(transaction);
+                            const isDeleting = deletingTransactionIds.includes(transaction.id);
+                            const isClickable = !isDeleting && !!onEdit && isTransactionEditable(transaction);
 
                             const handleKeyDown = (event: React.KeyboardEvent<HTMLTableRowElement>) => {
                                 if (!isClickable) return;
@@ -142,9 +145,11 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
                                     role={isClickable ? 'button' : undefined}
                                     tabIndex={isClickable ? 0 : undefined}
                                     className={`border-b border-slate-200/70 text-sm text-slate-700 transition-colors duration-200 last:border-b-0 dark:border-slate-800/75 dark:text-slate-200 ${
-                                        isClickable
-                                            ? 'cursor-pointer hover:bg-slate-50/80 focus-visible:bg-slate-50/80 focus-visible:outline-none dark:hover:bg-slate-800/45 dark:focus-visible:bg-slate-800/45'
-                                            : ''
+                                        isDeleting
+                                            ? 'app-card-delete-exit bg-red-50/75 dark:bg-red-950/35'
+                                            : isClickable
+                                                ? 'cursor-pointer hover:bg-slate-50/80 focus-visible:bg-slate-50/80 focus-visible:outline-none dark:hover:bg-slate-800/45 dark:focus-visible:bg-slate-800/45'
+                                                : ''
                                     }`}
                                 >
                                     <td className="px-4 py-3.5 align-middle sm:px-5">

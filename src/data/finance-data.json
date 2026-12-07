@@ -110,7 +110,86 @@
             "id": "c9409484-c0ab-4f07-b9af-eb3e440145a2"
         }
     ],
-    "plannedPaymentRules": [],
+    "plannedPaymentRules": [
+        {
+            "id": "sample-planned-2026-0001",
+            "startDate": 1768199400000,
+            "nextDueDate": 1796452200000,
+            "intervalN": 1,
+            "intervalType": "MONTH",
+            "oneTime": false,
+            "type": "EXPENSE",
+            "accountId": "5060c444-4ac1-4a7d-9e9f-b297722e6bcf",
+            "amount": 6280,
+            "categoryId": "3847911b-3487-412f-80f5-5606710ab9f0",
+            "title": "Rent & utilities"
+        },
+        {
+            "id": "sample-planned-2026-0002",
+            "startDate": 1767594600000,
+            "nextDueDate": 1796625000000,
+            "intervalN": 1,
+            "intervalType": "WEEK",
+            "oneTime": false,
+            "type": "EXPENSE",
+            "accountId": "bff0f4c0-c9bb-4f48-a2f8-98c44d4dd6de",
+            "amount": 1850,
+            "categoryId": "e9ccbfcc-1cec-41eb-874c-c7b51ee6d23b",
+            "title": "Weekly groceries"
+        },
+        {
+            "id": "sample-planned-2026-0003",
+            "startDate": 1767940200000,
+            "nextDueDate": 1796797800000,
+            "intervalN": 1,
+            "intervalType": "MONTH",
+            "oneTime": false,
+            "type": "EXPENSE",
+            "accountId": "9cbf29e0-e06a-47bc-b47c-f14a15c2f6dc",
+            "amount": 850,
+            "categoryId": "e3385498-975a-4ae7-8a38-e4ece0b03504",
+            "title": "Metro & commute pass"
+        },
+        {
+            "id": "sample-planned-2026-0004",
+            "startDate": 1768458600000,
+            "nextDueDate": 1797316200000,
+            "intervalN": 1,
+            "intervalType": "MONTH",
+            "oneTime": false,
+            "type": "EXPENSE",
+            "accountId": "5060c444-4ac1-4a7d-9e9f-b297722e6bcf",
+            "amount": 1500,
+            "categoryId": "c9409484-c0ab-4f07-b9af-eb3e440145a2",
+            "title": "Health & gym membership"
+        },
+        {
+            "id": "sample-planned-2026-0005",
+            "startDate": 1797748200000,
+            "nextDueDate": 1797748200000,
+            "intervalN": 1,
+            "intervalType": "MONTH",
+            "oneTime": false,
+            "type": "INCOME",
+            "accountId": "5060c444-4ac1-4a7d-9e9f-b297722e6bcf",
+            "amount": 21500,
+            "categoryId": "0ccdc19e-65e6-48b1-b3d8-d11de9cc379d",
+            "title": "Freelance retainer"
+        },
+        {
+            "id": "sample-planned-2026-0006",
+            "startDate": 1767335400000,
+            "nextDueDate": 1798871400000,
+            "intervalN": 1,
+            "intervalType": "MONTH",
+            "oneTime": false,
+            "type": "INCOME",
+            "accountId": "5060c444-4ac1-4a7d-9e9f-b297722e6bcf",
+            "amount": 89800,
+            "categoryId": "58aa6d4e-75d7-4e35-b2c2-f88d3ca61007",
+            "title": "Monthly salary"
+        }
+    ],
     "settings": [
         {
             "theme": "LIGHT",

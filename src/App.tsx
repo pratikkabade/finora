@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useLayoutEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Plus, CalendarDays, Calendar1, ArrowUpDown, LayoutGrid, Table, Download, Search, ChevronDown, X } from 'lucide-react';
+import { Plus, CalendarDays, Calendar1, ArrowUpDown, LayoutGrid, Table, Download, Search, ChevronDown, X, Undo2 } from 'lucide-react';
 import type { Account, Category, FinanceData, PlannedPaymentRule, Transaction } from './types/finance.types';
 import { CreateTransactionModal } from './components/CreateTransactionModal';
 import { AddTransactionPage } from './pages/AddTransactionPage';
@@ -217,7 +217,7 @@ const normalizeFinanceData = (data: FinanceData): FinanceData => {
                 ...rule,
                 intervalN: Math.max(1, Number(rule.intervalN) || 1),
                 intervalType: normalizePlannedPaymentIntervalType(rule.intervalType),
-                nextDueDate: typeof rule.nextDueDate === 'number'
+                nextDueDate: typeof rule.nextDueDate === 'number' && Number.isFinite(rule.nextDueDate)
                     ? rule.nextDueDate
                     : getNextPlannedPaymentDate({
                         ...rule,
@@ -315,7 +315,46 @@ function App() {
     const [showPINModal, setShowPINModal] = useState(false);
     const [cloudLastBackupDate, setCloudLastBackupDate] = useState<string | null>(null);
     const [syncMetadataVersion, setSyncMetadataVersion] = useState(0);
+    const [deletingTransactionIds, setDeletingTransactionIds] = useState<string[]>([]);
+    const [deletingPlannedRuleIds, setDeletingPlannedRuleIds] = useState<string[]>([]);
+    const [pendingPlannedUndo, setPendingPlannedUndo] = useState<{
+        id: string;
+        label: string;
+        previousTransactions: Transaction[];
+        previousPlannedPaymentRules: PlannedPaymentRule[];
+        createdTransactionIds?: string[];
+        restoredTransactionIds?: string[];
+        createdRuleIds?: string[];
+        restoredRuleIds?: string[];
+        secondsRemaining: number;
+    } | null>(null);
+    const deleteTimeoutsRef = useRef<number[]>([]);
+    const undoTimeoutRef = useRef<number | null>(null);
+    const undoCountdownIntervalRef = useRef<number | null>(null);
+    const financeDataRef = useRef<FinanceData | null>(null);
     const shouldMarkNextLocalSaveModifiedRef = useRef(false);
+
+    useEffect(() => {
+        financeDataRef.current = financeData;
+    }, [financeData]);
+
+    const clearPlannedUndoTimers = useCallback(() => {
+        if (undoTimeoutRef.current !== null) {
+            window.clearTimeout(undoTimeoutRef.current);
+            undoTimeoutRef.current = null;
+        }
+        if (undoCountdownIntervalRef.current !== null) {
+            window.clearInterval(undoCountdownIntervalRef.current);
+            undoCountdownIntervalRef.current = null;
+        }
+    }, []);
+
+    useEffect(() => {
+        return () => {
+            deleteTimeoutsRef.current.forEach((timeoutId) => window.clearTimeout(timeoutId));
+            clearPlannedUndoTimers();
+        };
+    }, [clearPlannedUndoTimers]);
 
     const markNormalizedCloudBackupReady = useCallback((isReady: boolean) => {
         if (!cloudUserId) return;
@@ -732,6 +771,74 @@ function App() {
         });
     };
 
+    const triggerPlannedUndo = (entry: {
+        label: string;
+        previousTransactions: Transaction[];
+        previousPlannedPaymentRules: PlannedPaymentRule[];
+        createdTransactionIds?: string[];
+        restoredTransactionIds?: string[];
+        createdRuleIds?: string[];
+        restoredRuleIds?: string[];
+    }) => {
+        clearPlannedUndoTimers();
+        const undoId = generateUUID();
+
+        setPendingPlannedUndo({
+            ...entry,
+            id: undoId,
+            secondsRemaining: 5,
+        });
+
+        undoCountdownIntervalRef.current = window.setInterval(() => {
+            setPendingPlannedUndo((currentUndo) => {
+                if (!currentUndo || currentUndo.id !== undoId) {
+                    return currentUndo;
+                }
+
+                return {
+                    ...currentUndo,
+                    secondsRemaining: Math.max(1, currentUndo.secondsRemaining - 1),
+                };
+            });
+        }, 1000);
+
+        undoTimeoutRef.current = window.setTimeout(() => {
+            clearPlannedUndoTimers();
+            setPendingPlannedUndo((currentUndo) => (currentUndo?.id === undoId ? null : currentUndo));
+        }, 5000);
+    };
+
+    const handleUndoPlannedAction = () => {
+        if (!pendingPlannedUndo) return;
+
+        const snapshot = pendingPlannedUndo;
+        clearPlannedUndoTimers();
+        setPendingPlannedUndo(null);
+        markNextLocalSaveAsModified();
+
+        if (snapshot.createdTransactionIds?.length) {
+            queueDeletedItems('transactions', snapshot.createdTransactionIds);
+        }
+        if (snapshot.restoredTransactionIds?.length) {
+            queueChangedItems('transactions', snapshot.restoredTransactionIds);
+        }
+        if (snapshot.createdRuleIds?.length) {
+            queueDeletedItems('plannedPaymentRules', snapshot.createdRuleIds);
+        }
+        if (snapshot.restoredRuleIds?.length) {
+            queueChangedItems('plannedPaymentRules', snapshot.restoredRuleIds);
+        }
+
+        setFinanceData((currentData) => {
+            if (!currentData) return currentData;
+            return {
+                ...currentData,
+                transactions: snapshot.previousTransactions,
+                plannedPaymentRules: snapshot.previousPlannedPaymentRules,
+            };
+        });
+    };
+
     const handleCreatePlannedPayment = (plannedPaymentRule: PlannedPaymentRule) => {
         if (!financeData) return;
 
@@ -744,6 +851,12 @@ function App() {
         queueChangedItems('plannedPaymentRules', [nextRule.id]);
 
         if (editingPlannedPayment) {
+            triggerPlannedUndo({
+                label: 'Edit',
+                previousTransactions: financeData.transactions,
+                previousPlannedPaymentRules: financeData.plannedPaymentRules,
+                restoredRuleIds: [nextRule.id],
+            });
             setFinanceData({
                 ...financeData,
                 plannedPaymentRules: financeData.plannedPaymentRules.map((rule) => {
@@ -755,6 +868,12 @@ function App() {
             return;
         }
 
+        triggerPlannedUndo({
+            label: 'Add',
+            previousTransactions: financeData.transactions,
+            previousPlannedPaymentRules: financeData.plannedPaymentRules,
+            createdRuleIds: [nextRule.id],
+        });
         setFinanceData({
             ...financeData,
             plannedPaymentRules: [...(financeData.plannedPaymentRules ?? []), nextRule],
@@ -764,14 +883,35 @@ function App() {
     const handleDeletePlannedPayment = (plannedPaymentRuleId: string) => {
         if (!financeData) return;
 
-        markNextLocalSaveAsModified();
-        queueDeletedItems('plannedPaymentRules', [plannedPaymentRuleId]);
-        setFinanceData({
-            ...financeData,
-            plannedPaymentRules: financeData.plannedPaymentRules.filter((rule) => rule.id !== plannedPaymentRuleId),
-        });
         setEditingPlannedPayment(null);
         setIsPlannedPaymentModalOpen(false);
+        setDeletingPlannedRuleIds((currentIds) => (
+            currentIds.includes(plannedPaymentRuleId) ? currentIds : [...currentIds, plannedPaymentRuleId]
+        ));
+
+        const timeoutId = window.setTimeout(() => {
+            deleteTimeoutsRef.current = deleteTimeoutsRef.current.filter((id) => id !== timeoutId);
+            const latestData = financeDataRef.current;
+            if (latestData) {
+                triggerPlannedUndo({
+                    label: 'Delete',
+                    previousTransactions: latestData.transactions,
+                    previousPlannedPaymentRules: latestData.plannedPaymentRules,
+                    restoredRuleIds: [plannedPaymentRuleId],
+                });
+            }
+            markNextLocalSaveAsModified();
+            queueDeletedItems('plannedPaymentRules', [plannedPaymentRuleId]);
+            setFinanceData((currentData) => {
+                if (!currentData) return currentData;
+                return {
+                    ...currentData,
+                    plannedPaymentRules: currentData.plannedPaymentRules.filter((rule) => rule.id !== plannedPaymentRuleId),
+                };
+            });
+            setDeletingPlannedRuleIds((currentIds) => currentIds.filter((id) => id !== plannedPaymentRuleId));
+        }, 580);
+        deleteTimeoutsRef.current.push(timeoutId);
     };
 
     const handlePayPlannedPayment = (plannedPaymentRule: PlannedPaymentRule) => {
@@ -789,6 +929,14 @@ function App() {
             isSynced: false,
         };
         const advancedRule = advancePlannedPaymentRule(plannedPaymentRule, occurrenceDate);
+
+        triggerPlannedUndo({
+            label: plannedPaymentRule.type === 'INCOME' ? 'Get' : 'Pay',
+            previousTransactions: financeData.transactions,
+            previousPlannedPaymentRules: financeData.plannedPaymentRules,
+            createdTransactionIds: [transaction.id],
+            restoredRuleIds: [plannedPaymentRule.id],
+        });
 
         markNextLocalSaveAsModified();
         queueChangedItems('transactions', [transaction.id]);
@@ -814,6 +962,13 @@ function App() {
         const occurrenceDate = getNextPlannedPaymentDate(plannedPaymentRule);
         const advancedRule = advancePlannedPaymentRule(plannedPaymentRule, occurrenceDate);
 
+        triggerPlannedUndo({
+            label: 'Skip',
+            previousTransactions: financeData.transactions,
+            previousPlannedPaymentRules: financeData.plannedPaymentRules,
+            restoredRuleIds: [plannedPaymentRule.id],
+        });
+
         markNextLocalSaveAsModified();
         if (advancedRule) {
             queueChangedItems('plannedPaymentRules', [advancedRule.id]);
@@ -830,6 +985,45 @@ function App() {
         });
     };
 
+    const getUpdatedRulesForResolvedTransaction = (transaction: Transaction) => {
+        if (!financeData || !transaction.recurringRuleId) {
+            return null;
+        }
+
+        const matchedRule = financeData.plannedPaymentRules.find(
+            (rule) => rule.id === transaction.recurringRuleId,
+        );
+        if (!matchedRule) {
+            return null;
+        }
+
+        const ruleDueDate = getNextPlannedPaymentDate(matchedRule);
+        const txDueDate = typeof transaction.dueDate === 'number' ? transaction.dueDate : Date.now();
+        const ruleDueDay = new Date(ruleDueDate);
+        ruleDueDay.setHours(0, 0, 0, 0);
+        const txDueDay = new Date(txDueDate);
+        txDueDay.setHours(0, 0, 0, 0);
+        const todayDay = new Date();
+        todayDay.setHours(0, 0, 0, 0);
+
+        if (ruleDueDay.getTime() > txDueDay.getTime() && ruleDueDay.getTime() > todayDay.getTime()) {
+            return null;
+        }
+
+        const anchorDate = Math.max(ruleDueDate, txDueDate);
+        const advancedRule = advancePlannedPaymentRule(matchedRule, anchorDate);
+
+        if (advancedRule) {
+            queueChangedItems('plannedPaymentRules', [advancedRule.id]);
+            return financeData.plannedPaymentRules.map((rule) => {
+                return rule.id === matchedRule.id ? advancedRule : rule;
+            });
+        }
+
+        queueDeletedItems('plannedPaymentRules', [matchedRule.id]);
+        return financeData.plannedPaymentRules.filter((rule) => rule.id !== matchedRule.id);
+    };
+
     const handlePayPlannedTransaction = (transaction: Transaction) => {
         if (!financeData) return;
 
@@ -841,29 +1035,70 @@ function App() {
         };
         delete paidTransaction.dueDate;
 
+        triggerPlannedUndo({
+            label: transaction.type === 'INCOME' ? 'Get' : 'Pay',
+            previousTransactions: financeData.transactions,
+            previousPlannedPaymentRules: financeData.plannedPaymentRules,
+            restoredTransactionIds: [transaction.id],
+            restoredRuleIds: transaction.recurringRuleId ? [transaction.recurringRuleId] : undefined,
+        });
+
         markNextLocalSaveAsModified();
         queueChangedItems('transactions', [paidTransaction.id]);
+        const updatedPlannedPaymentRules = getUpdatedRulesForResolvedTransaction(transaction);
+
         setFinanceData({
             ...financeData,
             transactions: financeData.transactions.map((item) => {
                 return item.id === transaction.id ? paidTransaction : item;
             }),
+            ...(updatedPlannedPaymentRules ? { plannedPaymentRules: updatedPlannedPaymentRules } : {}),
         });
     };
 
     const handleSkipPlannedTransaction = (transaction: Transaction) => {
-        handleDeleteTransaction(transaction.id);
+        if (!financeData) return;
+
+        triggerPlannedUndo({
+            label: 'Skip',
+            previousTransactions: financeData.transactions,
+            previousPlannedPaymentRules: financeData.plannedPaymentRules,
+            restoredTransactionIds: [transaction.id],
+            restoredRuleIds: transaction.recurringRuleId ? [transaction.recurringRuleId] : undefined,
+        });
+
+        markNextLocalSaveAsModified();
+        queueDeletedItems('transactions', [transaction.id]);
+        const updatedPlannedPaymentRules = getUpdatedRulesForResolvedTransaction(transaction);
+
+        setFinanceData({
+            ...financeData,
+            transactions: financeData.transactions.filter((item) => item.id !== transaction.id),
+            ...(updatedPlannedPaymentRules ? { plannedPaymentRules: updatedPlannedPaymentRules } : {}),
+        });
     };
 
     const handleDeleteTransaction = (transactionId: string) => {
         if (!financeData) return;
 
-        markNextLocalSaveAsModified();
-        queueDeletedItems('transactions', [transactionId]);
-        setFinanceData({
-            ...financeData,
-            transactions: financeData.transactions.filter(transaction => transaction.id !== transactionId),
-        });
+        setDeletingTransactionIds((currentIds) => (
+            currentIds.includes(transactionId) ? currentIds : [...currentIds, transactionId]
+        ));
+
+        const timeoutId = window.setTimeout(() => {
+            deleteTimeoutsRef.current = deleteTimeoutsRef.current.filter((id) => id !== timeoutId);
+            markNextLocalSaveAsModified();
+            queueDeletedItems('transactions', [transactionId]);
+            setFinanceData((currentData) => {
+                if (!currentData) return currentData;
+                return {
+                    ...currentData,
+                    transactions: currentData.transactions.filter(transaction => transaction.id !== transactionId),
+                };
+            });
+            setDeletingTransactionIds((currentIds) => currentIds.filter((id) => id !== transactionId));
+        }, 580);
+        deleteTimeoutsRef.current.push(timeoutId);
     };
 
     const handleResetData = () => {
@@ -881,6 +1116,8 @@ function App() {
         setEditingTransaction(null);
         setSelectedExpenseCategories([]);
         setSelectedIncomeCategories([]);
+        clearPlannedUndoTimers();
+        setPendingPlannedUndo(null);
         setBalanceSummary(null);
         setShowDataSourceModal(true);
     };
@@ -1550,6 +1787,7 @@ function App() {
                         account={financeData.accounts.find(account => account.id === transaction.accountId)}
                         category={financeData.categories.find(category => category.id === transaction.categoryId)}
                         onEdit={isTransactionEditable(transaction) ? (transactionToEdit) => setEditingTransaction(transactionToEdit) : undefined}
+                        isDeleting={deletingTransactionIds.includes(transaction.id)}
                     />
                 ))}
             </div>
@@ -1680,16 +1918,34 @@ function App() {
                     subtitle={selectedReportExportSubtitle}
                 />
 
-                {location.pathname === '/' && (
+                {pendingPlannedUndo ? (
+                    <button
+                        key={pendingPlannedUndo.id}
+                        type="button"
+                        onClick={handleUndoPlannedAction}
+                        aria-label={`Undo ${pendingPlannedUndo.label} (${pendingPlannedUndo.secondsRemaining}s remaining)`}
+                        className="app-section-pop group fixed bottom-18 right-4 z-40 flex cursor-pointer items-center gap-2 overflow-hidden rounded-2xl border border-slate-700/60 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-[0_20px_48px_-18px_rgba(15,23,42,0.65)] backdrop-blur-xl transition-[transform,background-color,box-shadow] duration-200 hover:bg-slate-800 active:scale-95 dark:border-slate-200/70 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 md:bottom-4 md:right-4"
+                    >
+                        <Undo2 size={18} className="transition-transform duration-200 group-hover:-rotate-45" />
+                        <span>Undo {pendingPlannedUndo.label}</span>
+                        <span className="rounded-lg bg-white/15 px-1.5 py-0.5 text-xs font-bold tabular-nums dark:bg-slate-900/12">
+                            {pendingPlannedUndo.secondsRemaining}s
+                        </span>
+                        <span
+                            className="app-undo-progress pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-sky-400 dark:bg-blue-600"
+                            aria-hidden="true"
+                        />
+                    </button>
+                ) : location.pathname === '/' ? (
                     <button
                         type="button"
                         onClick={() => setIsModalOpen(true)}
-                        className={`${FreeBlueBtn} fixed bottom-18 right-4 md:bottom-4 md:right-4`}
+                        className={`${FreeBlueBtn} fixed bottom-18 right-4 z-40 md:bottom-4 md:right-4`}
                     >
                         <Plus size={22} />
                         <span>Add</span>
                     </button>
-                )}
+                ) : null}
             </>
         );
     };
@@ -1833,6 +2089,7 @@ function App() {
                     onReset={handleResetData}
                     onImport={handleImportData}
                     onUpdateNetBalanceAccounts={handleUpdateNetBalanceAccounts}
+                    onUpdateCategoryBudgets={handleUpdateCategoryBudgets}
                     onAddCategory={handleAddCategory}
                     onRenameCategory={handleRenameCategory}
                     onUpdateCategoryColor={handleUpdateCategoryColor}
@@ -1895,6 +2152,7 @@ function App() {
                     }}
                     onPay={handlePayPlannedPayment}
                     onSkip={handleSkipPlannedPayment}
+                    deletingRuleIds={deletingPlannedRuleIds}
                 />
             </AppShell>
         );
@@ -2085,6 +2343,7 @@ function App() {
                                     categories={financeData.categories}
                                     onEdit={(transactionToEdit) => setEditingTransaction(transactionToEdit)}
                                     isTransactionEditable={(transaction) => !isSyntheticPlannedReportTransaction(transaction)}
+                                    deletingTransactionIds={deletingTransactionIds}
                                 />
                             ) : (
                                 renderTransactionGrid(
@@ -2137,7 +2396,6 @@ function App() {
                         onPayTransaction={handlePayPlannedTransaction}
                         onSkipTransaction={handleSkipPlannedTransaction}
                         onEditTransaction={(transactionToEdit) => setEditingTransaction(transactionToEdit)}
-                        onViewAll={() => navigate('/planned-payments')}
                     />
 
                     <CategoryBudgetsSection
@@ -2145,6 +2403,7 @@ function App() {
                         visibleAccountIds={visibleAccountIds}
                         onUpdateCategoryBudgets={handleUpdateCategoryBudgets}
                         onEditTransaction={(transactionToEdit) => setEditingTransaction(transactionToEdit)}
+                        deletingTransactionIds={deletingTransactionIds}
                     />
 
                     <div className="app-section">

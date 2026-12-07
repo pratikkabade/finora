@@ -101,11 +101,53 @@ export const getFollowingPlannedPaymentDate = (
     return nextDate.getTime();
 };
 
+const advanceDatePastReferenceDay = (
+    date: Date,
+    intervalN: number,
+    intervalType: PlannedPaymentIntervalType,
+    referenceDayStartMs: number,
+) => {
+    const safeInterval = Math.max(1, intervalN || 1);
+    const safeIntervalType = normalizePlannedPaymentIntervalType(intervalType);
+    let candidate = addIntervalToDate(date, safeInterval, safeIntervalType);
+
+    if (toStartOfDay(candidate).getTime() > referenceDayStartMs) {
+        return candidate.getTime();
+    }
+
+    if (safeIntervalType === 'DAY' || safeIntervalType === 'WEEK') {
+        const intervalDays = safeInterval * (safeIntervalType === 'WEEK' ? 7 : 1);
+        const currentDayStartMs = toStartOfDay(candidate).getTime();
+        const daysBehind = Math.floor((referenceDayStartMs - currentDayStartMs) / DAY_IN_MS);
+        const extraIntervals = Math.floor(daysBehind / intervalDays) + 1;
+        const jumped = new Date(candidate);
+        jumped.setDate(jumped.getDate() + extraIntervals * intervalDays);
+
+        while (toStartOfDay(jumped).getTime() <= referenceDayStartMs) {
+            jumped.setDate(jumped.getDate() + intervalDays);
+        }
+
+        return jumped.getTime();
+    }
+
+    let safety = 0;
+    while (toStartOfDay(candidate).getTime() <= referenceDayStartMs && safety < 2000) {
+        const next = addIntervalToDate(candidate, safeInterval, safeIntervalType);
+        if (next.getTime() <= candidate.getTime()) {
+            break;
+        }
+        candidate = next;
+        safety += 1;
+    }
+
+    return candidate.getTime();
+};
+
 export const getNextPlannedPaymentDate = (
     rule: PlannedPaymentRule,
     referenceDate: Date = new Date(),
 ) => {
-    if (typeof rule.nextDueDate === 'number') {
+    if (typeof rule.nextDueDate === 'number' && Number.isFinite(rule.nextDueDate)) {
         return rule.nextDueDate;
     }
 
@@ -143,16 +185,24 @@ export const getNextPlannedPaymentDate = (
 export const advancePlannedPaymentRule = (
     rule: PlannedPaymentRule,
     occurrenceDate?: number,
+    referenceDate: Date = new Date(),
 ) => {
-    const currentOccurrenceDate = occurrenceDate ?? getNextPlannedPaymentDate(rule);
+    const currentOccurrenceDate = occurrenceDate ?? getNextPlannedPaymentDate(rule, referenceDate);
 
     if (rule.oneTime) {
         return null;
     }
 
+    const referenceDayStartMs = toStartOfDay(referenceDate).getTime();
+
     return {
         ...rule,
-        nextDueDate: getFollowingPlannedPaymentDate(rule, currentOccurrenceDate),
+        nextDueDate: advanceDatePastReferenceDay(
+            new Date(currentOccurrenceDate),
+            rule.intervalN,
+            rule.intervalType,
+            referenceDayStartMs,
+        ),
     };
 };
 

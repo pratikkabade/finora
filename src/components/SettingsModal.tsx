@@ -4,10 +4,25 @@ import { X, RotateCcw, Download, Upload, Cloud, LogOut, Zap, Landmark, Plus, Gri
 import type { Category, FinanceData } from '../types/finance.types';
 import { useAuth } from '../context/AuthContext';
 // import { useDarkMode } from '../context/DarkModeContext';
-import { FreeBlueBtn, FreeRedBtn, FreeWhiteBtn, ModalHeader, ModalOut, ModalPopUp, settingBtnDangerClass, settingBtnDetailTextClass, settingBtnInteractiveClass } from '../constants/TailwindClasses';
+import {
+    FreeBlueBtn,
+    FreeRedBtn,
+    FreeWhiteBtn,
+    ModalHeader,
+    ModalOut,
+    ModalPopUp,
+    SegmentedToggleItemSelected,
+    SegmentedToggleItemUnselected,
+    SegmentedToggleShell,
+    SegmentedToggleThumb,
+    SegmentedToggleTrack,
+    settingBtnDangerClass,
+    settingBtnDetailTextClass,
+    settingBtnInteractiveClass,
+} from '../constants/TailwindClasses';
 import { PINManagement } from './PINManagement';
 import { SyncStatusIndicator } from './SyncStatusIndicator';
-import { getIncludedNetBalanceAccountIds } from '../services/storageService';
+import { getCategoryBudgets, getIncludedNetBalanceAccountIds, getWeeklyCategoryBudgets } from '../services/storageService';
 import { useAnimatedOpen } from '../hooks/useAnimatedOpen';
 import { intToHex } from '../utils/colorUtils';
 import { sortCategoriesByOrder } from '../utils/categoryUtils';
@@ -73,6 +88,7 @@ interface SettingsModalProps {
     onReset: () => void;
     onImport: (data: FinanceData) => void;
     onUpdateNetBalanceAccounts?: (accountIds: string[]) => void;
+    onUpdateCategoryBudgets?: (budgets: Record<string, number>, mode?: 'month' | 'week') => void;
     onAddCategory?: (categoryName: string, color: number) => boolean;
     onRenameCategory?: (categoryId: string, categoryName: string) => boolean;
     onUpdateCategoryColor?: (categoryId: string, color: number) => boolean;
@@ -94,6 +110,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onReset,
     onImport,
     onUpdateNetBalanceAccounts,
+    onUpdateCategoryBudgets,
     onAddCategory,
     onRenameCategory,
     onUpdateCategoryColor,
@@ -132,6 +149,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const [categoryFeedbackMessage, setCategoryFeedbackMessage] = useState('');
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [editingCategoryName, setEditingCategoryName] = useState('');
+    const [budgetPeriodMode, setBudgetPeriodMode] = useState<'month' | 'week'>('month');
+    const [budgetDraftOverrides, setBudgetDraftOverrides] = useState<Record<string, string>>({});
     const [draggedCategoryId, setDraggedCategoryId] = useState<string | null>(null);
     const [previewOrderedCategoryIds, setPreviewOrderedCategoryIds] = useState<string[] | null>(null);
     const [dragOverlay, setDragOverlay] = useState<{
@@ -157,6 +176,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             setSelectedNetBalanceAccountIds([]);
         }
     }, [financeData]);
+
+    const monthlyCategoryBudgets = useMemo(() => {
+        if (!financeData) return {};
+        return getCategoryBudgets(financeData).budgets;
+    }, [financeData]);
+
+    const weeklyCategoryBudgets = useMemo(() => {
+        if (!financeData) return {};
+        return getWeeklyCategoryBudgets(financeData, monthlyCategoryBudgets);
+    }, [financeData, monthlyCategoryBudgets]);
+
+    const activeCategoryBudgets = budgetPeriodMode === 'month' ? monthlyCategoryBudgets : weeklyCategoryBudgets;
 
     const orderedCategories = useMemo(() => {
         if (!financeData?.categories) return [];
@@ -350,6 +381,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         cancelCategoryNameEdit();
         showCategoryFeedback('success', 'Category renamed.');
+    };
+
+    const getBudgetDraftKey = (mode: 'month' | 'week', categoryId: string) => `${mode}:${categoryId}`;
+
+    const commitCategoryBudget = (categoryId: string) => {
+        if (!onUpdateCategoryBudgets) return;
+
+        const draftKey = getBudgetDraftKey(budgetPeriodMode, categoryId);
+        if (!Object.prototype.hasOwnProperty.call(budgetDraftOverrides, draftKey)) {
+            return;
+        }
+
+        const rawValue = budgetDraftOverrides[draftKey].trim();
+        setBudgetDraftOverrides((prev) => {
+            const next = { ...prev };
+            delete next[draftKey];
+            return next;
+        });
+
+        const parsed = rawValue === '' ? 0 : Number.parseFloat(rawValue);
+        if (rawValue !== '' && (!Number.isFinite(parsed) || parsed < 0)) {
+            showCategoryFeedback('error', 'Budget must be a valid non-negative number.');
+            return;
+        }
+
+        const nextAmount = parsed > 0 ? Math.round(parsed * 100) / 100 : 0;
+        const currentAmount = Math.round((activeCategoryBudgets[categoryId] ?? 0) * 100) / 100;
+
+        if (nextAmount === currentAmount) {
+            return;
+        }
+
+        onUpdateCategoryBudgets(
+            {
+                ...activeCategoryBudgets,
+                [categoryId]: nextAmount,
+            },
+            budgetPeriodMode,
+        );
+        showCategoryFeedback('success', 'Category budget updated.');
     };
 
     const handleCategoryColorChange = (category: Category, hexColor: string) => {
@@ -912,14 +983,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <SettingsSection
                             eyebrow="Categories"
                             title="Manage categories"
-                            description="Add, rename, recolor, and reorder categories here without changing the transaction form layout."
+                            description="Add, rename, recolor, reorder categories, and set monthly or weekly budget limits."
                         >
+                            {onUpdateCategoryBudgets && (
+                                <div className="flex items-center justify-between gap-3">
+                                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                                        Budget limit
+                                    </span>
+                                    <div className={`${SegmentedToggleShell} w-36`}>
+                                        <div className={SegmentedToggleTrack}>
+                                            <div
+                                                className={`${SegmentedToggleThumb} ${budgetPeriodMode === 'week' ? 'translate-x-full' : 'translate-x-0'}`}
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => setBudgetPeriodMode('month')}
+                                                className={`${budgetPeriodMode === 'month' ? SegmentedToggleItemSelected : SegmentedToggleItemUnselected} py-1.5! text-xs!`}
+                                                aria-pressed={budgetPeriodMode === 'month'}
+                                            >
+                                                Month
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setBudgetPeriodMode('week')}
+                                                className={`${budgetPeriodMode === 'week' ? SegmentedToggleItemSelected : SegmentedToggleItemUnselected} py-1.5! text-xs!`}
+                                                aria-pressed={budgetPeriodMode === 'week'}
+                                            >
+                                                Week
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
                             <div className="w-full space-y-2 select-none">
                                 {visibleCategories.length ? (
-                                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                                    <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
                                         {visibleCategories.map((category) => {
                                             const isEditingCategory = editingCategoryId === category.id;
                                             const isDraggedCategory = draggedCategoryId === category.id;
+                                            const draftKey = getBudgetDraftKey(budgetPeriodMode, category.id);
+                                            const storedBudgetAmount = activeCategoryBudgets[category.id] ?? 0;
+                                            const budgetInputValue = Object.prototype.hasOwnProperty.call(budgetDraftOverrides, draftKey)
+                                                ? budgetDraftOverrides[draftKey]
+                                                : storedBudgetAmount > 0
+                                                    ? String(storedBudgetAmount)
+                                                    : '';
 
                                             return (
                                                 <div
@@ -927,7 +1036,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                     ref={(element) => {
                                                         categoryRowRefs.current[category.id] = element;
                                                     }}
-                                                    className={`${SETTINGS_ITEM_SURFACE} relative flex items-center gap-3 px-2! py-1! transition-[box-shadow,background-color,border-color,opacity] duration-200 ${isDraggedCategory
+                                                    className={`${SETTINGS_ITEM_SURFACE} relative flex items-center gap-3 px-2.5! py-2! transition-[box-shadow,background-color,border-color,opacity] duration-200 ${isDraggedCategory
                                                         ? 'border-sky-200/80 bg-sky-50/35 opacity-20 ring-1 ring-sky-200/50 dark:border-sky-500/45 dark:bg-sky-500/8 dark:ring-sky-500/30'
                                                         : ''
                                                         }`}
@@ -950,7 +1059,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                         />
                                                     </label>
 
-                                                    <div className="min-w-0 flex-1">
+                                                    <div className="min-w-0 flex-1 space-y-1.5">
                                                         {isEditingCategory ? (
                                                             <input
                                                                 type="text"
@@ -968,7 +1077,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                                         cancelCategoryNameEdit();
                                                                     }
                                                                 }}
-                                                                className="glass-input w-full rounded-xl px-3 py-2 text-sm font-medium text-slate-900 dark:text-slate-50"
+                                                                className="glass-input w-full rounded-xl px-2.5 py-1.5 text-sm font-medium text-slate-900 dark:text-slate-50"
                                                                 aria-label={`Edit ${category.name} name`}
                                                                 autoFocus
                                                             />
@@ -976,11 +1085,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                             <button
                                                                 type="button"
                                                                 onClick={() => startCategoryNameEdit(category)}
-                                                                className="w-full truncate rounded-xl px-2 py-1 text-left text-sm font-medium text-slate-800 transition-colors duration-200 hover:bg-slate-100/85 dark:text-slate-100 dark:hover:bg-slate-800/55"
+                                                                className="w-full truncate rounded-xl px-2.5 py-1.5 text-left text-sm font-medium text-slate-800 transition-colors duration-200 hover:bg-slate-100/85 dark:text-slate-100 dark:hover:bg-slate-800/55"
                                                                 disabled={!onRenameCategory}
                                                             >
                                                                 {category.name}
                                                             </button>
+                                                        )}
+
+                                                        {onUpdateCategoryBudgets && (
+                                                            <div className="glass-input flex items-center gap-1.5 rounded-xl px-2.5 py-1">
+                                                                <span className="text-xs font-medium text-slate-400 dark:text-slate-500">₹</span>
+                                                                <input
+                                                                    type="number"
+                                                                    min="0"
+                                                                    step="1"
+                                                                    value={budgetInputValue}
+                                                                    onChange={(event) => {
+                                                                        const nextValue = event.target.value;
+                                                                        setBudgetDraftOverrides((prev) => ({
+                                                                            ...prev,
+                                                                            [draftKey]: nextValue,
+                                                                        }));
+                                                                    }}
+                                                                    onBlur={() => commitCategoryBudget(category.id)}
+                                                                    onKeyDown={(event) => {
+                                                                        if (event.key === 'Enter') {
+                                                                            event.preventDefault();
+                                                                            commitCategoryBudget(category.id);
+                                                                            event.currentTarget.blur();
+                                                                        }
+                                                                    }}
+                                                                    placeholder="No limit"
+                                                                    aria-label={`${category.name} ${budgetPeriodMode} budget`}
+                                                                    className="w-full min-w-0 bg-transparent text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400 dark:text-slate-50 dark:placeholder:text-slate-500"
+                                                                />
+                                                            </div>
                                                         )}
                                                     </div>
 
@@ -1000,7 +1139,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                     </button>
 
                                                     <button
-                                                        className={`rounded-xl p-2 transition-colors duration-200 cursor-pointer text-slate-400 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing dark:text-slate-500 dark:hover:bg-slate-800/55 dark:hover:text-slate-300`}
+                                                        type="button"
+                                                        className="rounded-xl p-2 transition-colors duration-200 cursor-pointer text-slate-400 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing dark:text-slate-500 dark:hover:bg-slate-800/55 dark:hover:text-slate-300"
                                                         onClick={() => deleteCategory(category.id)}
                                                         disabled={!onDeleteCategory}
                                                     >

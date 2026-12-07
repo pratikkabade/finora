@@ -13,6 +13,7 @@ interface TransactionCardProps {
     filterType?: 'account' | 'category' | 'type' | null;
     onFilterChange?: (type: 'account' | 'category' | 'type' | null, id: string | null) => void;
     onEdit?: (transaction: Transaction) => void;
+    isDeleting?: boolean;
 }
 
 interface FilterChipConfig {
@@ -71,6 +72,7 @@ export const TransactionCard: React.FC<TransactionCardProps> = ({
     filterType,
     onFilterChange,
     onEdit,
+    isDeleting = false,
 }) => {
     const [showSkeleton, setShowSkeleton] = useState(true);
     const isIncome = transaction.type === 'INCOME';
@@ -92,9 +94,19 @@ export const TransactionCard: React.FC<TransactionCardProps> = ({
     }
 
     return (
-        <div className={transactionCard}>
+        <div
+            className={`${transactionCard} ${
+                isDeleting
+                    ? 'app-card-delete-exit ring-2 ring-red-400/80 bg-red-50/90 dark:bg-red-950/45 dark:ring-red-700/80'
+                    : ''
+            }`}
+        >
             <div
-                onClick={() => onEdit?.(transaction)}
+                onClick={() => {
+                    if (!isDeleting) {
+                        onEdit?.(transaction);
+                    }
+                }}
                 className="group mb-4 flex cursor-pointer flex-col gap-3 xs:flex-row xs:items-start xs:justify-between"
             >
                 <div className="min-w-0 flex-1">

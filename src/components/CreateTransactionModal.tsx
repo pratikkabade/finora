@@ -185,6 +185,8 @@ export const CreateTransactionModal: React.FC<CreateTransactionModalProps> = ({
     const amountSuggestionsListId = `${useId().replace(/:/g, '')}-amount-suggestions`;
     const [isAccountPickerOpen, setIsAccountPickerOpen] = useState(false);
     const [isCategoryPickerOpen, setIsCategoryPickerOpen] = useState(false);
+    const [pendingConfirmAction, setPendingConfirmAction] = useState<'delete' | 'discard' | null>(null);
+    const [validationError, setValidationError] = useState('');
     const [selectionMode, setSelectionMode] = useState<FilterMode>('expense');
     const [formData, setFormData] = useState<TransactionModalFormData>({
         accountId: '',
@@ -250,6 +252,8 @@ export const CreateTransactionModal: React.FC<CreateTransactionModalProps> = ({
         setSelectionMode(nextFormData.type === 'INCOME' ? 'income' : 'expense');
         setIsAccountPickerOpen(false);
         setIsCategoryPickerOpen(false);
+        setPendingConfirmAction(null);
+        setValidationError('');
 
         initialFormDataRef.current = nextFormData;
 
@@ -263,9 +267,10 @@ export const CreateTransactionModal: React.FC<CreateTransactionModalProps> = ({
         e.preventDefault();
 
         if (!formData.accountId || !formData.amount || !formData.title || !formData.categoryId) {
-            alert('Please fill in all required fields');
+            setValidationError('Please fill in all required fields.');
             return;
         }
+        setValidationError('');
 
         if (isPlannedPaymentMode) {
             const safeInterval = Math.max(1, parseInt(formData.intervalN, 10) || 1);
@@ -304,20 +309,25 @@ export const CreateTransactionModal: React.FC<CreateTransactionModalProps> = ({
         onClose();
     };
 
-    const handleDelete = () => {
+    const executeDelete = () => {
         if (isPlannedPaymentMode && editingPlannedPayment && onDelete) {
-            if (confirm('Are you sure you want to delete this planned payment?')) {
-                onDelete(editingPlannedPayment.id);
-                onClose();
-            }
+            onDelete(editingPlannedPayment.id);
+            setPendingConfirmAction(null);
+            onClose();
             return;
         }
 
         if (!isPlannedPaymentMode && editingTransaction && onDelete) {
-            if (confirm('Are you sure you want to delete this transaction?')) {
-                onDelete(editingTransaction.id);
-                onClose();
-            }
+            onDelete(editingTransaction.id);
+            setPendingConfirmAction(null);
+            onClose();
+        }
+    };
+
+    const handleDelete = () => {
+        if (!onDelete) return;
+        if ((isPlannedPaymentMode && editingPlannedPayment) || (!isPlannedPaymentMode && editingTransaction)) {
+            setPendingConfirmAction('delete');
         }
     };
 
@@ -328,11 +338,10 @@ export const CreateTransactionModal: React.FC<CreateTransactionModalProps> = ({
 
     const handleCloseWithConfirm = () => {
         if (isFormDirty()) {
-            const confirmClose = window.confirm(
-                "You have unsaved changes.\n\nIf you close this, all entered data will be lost.\n\nDo you want to discard your changes?"
-            );
-            if (!confirmClose) return;
+            setPendingConfirmAction('discard');
+            return;
         }
+        setPendingConfirmAction(null);
         onClose();
     };
 
@@ -612,6 +621,11 @@ export const CreateTransactionModal: React.FC<CreateTransactionModalProps> = ({
                     onSubmit={handleSubmit}
                     className="app-panel-stagger max-h-[50vh] overflow-y-auto bg-slate-50 px-3 py-6 dark:bg-slate-800/20"
                 >
+                    {validationError && (
+                        <div className="mx-4 mb-3 rounded-2xl border border-red-200 bg-red-50/90 px-4 py-2.5 text-xs font-medium text-red-700 dark:border-red-800/75 dark:bg-red-950/50 dark:text-red-300">
+                            {validationError}
+                        </div>
+                    )}
                     {/* Row 1: Category & (Amount)*/}
                     <div className="grid grid-cols-1 md:grid-cols-2">
                         <div className={formFieldCardClassName}>
@@ -895,6 +909,69 @@ export const CreateTransactionModal: React.FC<CreateTransactionModalProps> = ({
                 }}
                 onClose={() => setIsCategoryPickerOpen(false)}
             />
+
+            {pendingConfirmAction && (
+                <div
+                    className={`${ModalOut} z-[80] app-modal-backdrop-enter`}
+                    onClick={() => setPendingConfirmAction(null)}
+                >
+                    <div
+                        className={`${ModalPopUp} max-w-sm sm:max-w-md app-modal-panel-enter`}
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <div className={ModalHeader}>
+                            <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-50">
+                                {pendingConfirmAction === 'delete'
+                                    ? isPlannedPaymentMode
+                                        ? 'Delete planned payment?'
+                                        : 'Delete transaction?'
+                                    : 'Discard unsaved changes?'}
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setPendingConfirmAction(null)}
+                                className={FreeWhiteBtn}
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className="space-y-5 p-6">
+                            <p className="text-sm text-slate-600 dark:text-slate-300">
+                                {pendingConfirmAction === 'delete'
+                                    ? isPlannedPaymentMode
+                                        ? 'Are you sure you want to delete this planned payment? This action cannot be undone.'
+                                        : 'Are you sure you want to delete this transaction? This action cannot be undone.'
+                                    : 'You have unsaved changes. Do you want to discard them and close?'}
+                            </p>
+
+                            <div className="flex flex-wrap justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setPendingConfirmAction(null)}
+                                    className={FreeWhiteBtn}
+                                >
+                                    {pendingConfirmAction === 'delete' ? 'Cancel' : 'Keep editing'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (pendingConfirmAction === 'delete') {
+                                            executeDelete();
+                                            return;
+                                        }
+                                        setPendingConfirmAction(null);
+                                        onClose();
+                                    }}
+                                    className={FreeRedBtn}
+                                >
+                                    {pendingConfirmAction === 'delete' ? 'Delete' : 'Discard'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };
